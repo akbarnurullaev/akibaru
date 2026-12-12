@@ -32,8 +32,20 @@ public enum ClientMessage: Codable, Equatable, Sendable {
     case undoAddon(addonId: String)
     case removeAddon(addonId: String)
     case capturePane(sessionName: String, lines: Int)
+    /// Akibaru Guard: the user's decision on one pending approval. `hash` must match the request's hash.
+    case decideApproval(id: String, hash: String, approve: Bool)
+    /// Akibaru Guard: un-freeze a session the breaker paused.
+    case resumeSession(sessionName: String)
+    /// Akibaru Guard: approve this action AND remember a narrow "Always allow" rule for it (normal risk only).
+    case approveAndRemember(id: String, hash: String)
+    /// Akibaru Guard: delete a remembered rule.
+    case forgetRule(id: String)
 
     private enum MessageType: String, Codable {
+        case decideApproval
+        case resumeSession
+        case approveAndRemember
+        case forgetRule
         case auth
         case listSessions
         case createSession
@@ -82,6 +94,9 @@ public enum ClientMessage: Codable, Equatable, Sendable {
         case action
         case toggleValue
         case lines
+        case id
+        case hash
+        case approve
     }
 
     public init(from decoder: Decoder) throws {
@@ -178,6 +193,20 @@ public enum ClientMessage: Codable, Equatable, Sendable {
             let sessionName = try container.decode(String.self, forKey: .sessionName)
             let lines = try container.decode(Int.self, forKey: .lines)
             self = .capturePane(sessionName: sessionName, lines: lines)
+        case .decideApproval:
+            let id = try container.decode(String.self, forKey: .id)
+            let hash = try container.decode(String.self, forKey: .hash)
+            let approve = try container.decode(Bool.self, forKey: .approve)
+            self = .decideApproval(id: id, hash: hash, approve: approve)
+        case .resumeSession:
+            let sessionName = try container.decode(String.self, forKey: .sessionName)
+            self = .resumeSession(sessionName: sessionName)
+        case .approveAndRemember:
+            let id = try container.decode(String.self, forKey: .id)
+            let hash = try container.decode(String.self, forKey: .hash)
+            self = .approveAndRemember(id: id, hash: hash)
+        case .forgetRule:
+            self = .forgetRule(id: try container.decode(String.self, forKey: .id))
         }
     }
 
@@ -263,6 +292,21 @@ public enum ClientMessage: Codable, Equatable, Sendable {
             try container.encode(MessageType.capturePane, forKey: .type)
             try container.encode(sessionName, forKey: .sessionName)
             try container.encode(lines, forKey: .lines)
+        case .decideApproval(let id, let hash, let approve):
+            try container.encode(MessageType.decideApproval, forKey: .type)
+            try container.encode(id, forKey: .id)
+            try container.encode(hash, forKey: .hash)
+            try container.encode(approve, forKey: .approve)
+        case .resumeSession(let sessionName):
+            try container.encode(MessageType.resumeSession, forKey: .type)
+            try container.encode(sessionName, forKey: .sessionName)
+        case .approveAndRemember(let id, let hash):
+            try container.encode(MessageType.approveAndRemember, forKey: .type)
+            try container.encode(id, forKey: .id)
+            try container.encode(hash, forKey: .hash)
+        case .forgetRule(let id):
+            try container.encode(MessageType.forgetRule, forKey: .type)
+            try container.encode(id, forKey: .id)
         }
     }
 }
@@ -288,8 +332,32 @@ public enum ServerMessage: Codable, Equatable, Sendable {
     case addonUpdated(LoomAddon)
     case addonRemoved(addonId: String)
     case paneCaptured(sessionName: String, content: String)
+    /// Akibaru Guard: full state for the Guard tab, sent right after `authOK`.
+    case guardSnapshot(GuardSnapshot)
+    /// Akibaru Guard: an agent is waiting for the user's decision on this exact action.
+    case approvalRequested(ApprovalRequestInfo)
+    /// Akibaru Guard: a pending approval was decided (`approved`, `denied`, `expired`).
+    case approvalResolved(id: String, decision: String)
+    /// Akibaru Guard: something happened at the gate (blocked attempt, approval, pause…).
+    case gateEvent(GateEventInfo)
+    /// Akibaru Guard: the breaker froze an agent session.
+    case sessionPaused(PausedSessionInfo)
+    /// Akibaru Guard: a frozen session was resumed.
+    case sessionResumed(sessionName: String)
+    /// Akibaru Guard: the current list of remembered "Always allow" rules.
+    case rulesUpdated([RememberedRule])
+    /// Akibaru Guard: "While you were away" counters.
+    case guardStats(GuardStats)
 
     private enum MessageType: String, Codable {
+        case rulesUpdated
+        case guardStats
+        case guardSnapshot
+        case approvalRequested
+        case approvalResolved
+        case gateEvent
+        case sessionPaused
+        case sessionResumed
         case authOK
         case authError
         case sessionList
@@ -334,6 +402,14 @@ public enum ServerMessage: Codable, Equatable, Sendable {
         case addon
         case addonId
         case content
+        case snapshot
+        case request
+        case id
+        case decision
+        case gateEvent
+        case paused
+        case rules
+        case stats
     }
 
     public init(from decoder: Decoder) throws {
@@ -408,6 +484,24 @@ public enum ServerMessage: Codable, Equatable, Sendable {
             let sessionName = try container.decode(String.self, forKey: .sessionName)
             let content = try container.decode(String.self, forKey: .content)
             self = .paneCaptured(sessionName: sessionName, content: content)
+        case .guardSnapshot:
+            self = .guardSnapshot(try container.decode(GuardSnapshot.self, forKey: .snapshot))
+        case .approvalRequested:
+            self = .approvalRequested(try container.decode(ApprovalRequestInfo.self, forKey: .request))
+        case .approvalResolved:
+            let id = try container.decode(String.self, forKey: .id)
+            let decision = try container.decode(String.self, forKey: .decision)
+            self = .approvalResolved(id: id, decision: decision)
+        case .gateEvent:
+            self = .gateEvent(try container.decode(GateEventInfo.self, forKey: .gateEvent))
+        case .sessionPaused:
+            self = .sessionPaused(try container.decode(PausedSessionInfo.self, forKey: .paused))
+        case .sessionResumed:
+            self = .sessionResumed(sessionName: try container.decode(String.self, forKey: .sessionName))
+        case .rulesUpdated:
+            self = .rulesUpdated(try container.decode([RememberedRule].self, forKey: .rules))
+        case .guardStats:
+            self = .guardStats(try container.decode(GuardStats.self, forKey: .stats))
         }
     }
 
@@ -478,6 +572,31 @@ public enum ServerMessage: Codable, Equatable, Sendable {
             try container.encode(MessageType.paneCaptured, forKey: .type)
             try container.encode(sessionName, forKey: .sessionName)
             try container.encode(content, forKey: .content)
+        case .guardSnapshot(let snapshot):
+            try container.encode(MessageType.guardSnapshot, forKey: .type)
+            try container.encode(snapshot, forKey: .snapshot)
+        case .approvalRequested(let request):
+            try container.encode(MessageType.approvalRequested, forKey: .type)
+            try container.encode(request, forKey: .request)
+        case .approvalResolved(let id, let decision):
+            try container.encode(MessageType.approvalResolved, forKey: .type)
+            try container.encode(id, forKey: .id)
+            try container.encode(decision, forKey: .decision)
+        case .gateEvent(let event):
+            try container.encode(MessageType.gateEvent, forKey: .type)
+            try container.encode(event, forKey: .gateEvent)
+        case .sessionPaused(let paused):
+            try container.encode(MessageType.sessionPaused, forKey: .type)
+            try container.encode(paused, forKey: .paused)
+        case .sessionResumed(let sessionName):
+            try container.encode(MessageType.sessionResumed, forKey: .type)
+            try container.encode(sessionName, forKey: .sessionName)
+        case .rulesUpdated(let rules):
+            try container.encode(MessageType.rulesUpdated, forKey: .type)
+            try container.encode(rules, forKey: .rules)
+        case .guardStats(let stats):
+            try container.encode(MessageType.guardStats, forKey: .type)
+            try container.encode(stats, forKey: .stats)
         }
     }
 }

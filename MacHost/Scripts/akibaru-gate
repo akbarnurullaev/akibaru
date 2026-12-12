@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# Akibaru Guard: Claude Code PreToolUse hook.
+#
+# Claude Code pipes every tool call (JSON) into this script *before* it runs.
+# We forward it to AkibaruHost, which applies the guard's fixed rules and, when needed,
+# waits for the user's decision on their iPhone. The answer goes back to Claude Code as
+# {"hookSpecificOutput":{"permissionDecision":"allow"|"deny", ...}}.
+#
+# Fail closed: if the host can't be reached or answers nonsense, the action is denied.
+#
+# .claude/settings.json:
+#   {"hooks":{"PreToolUse":[{"matcher":"*","hooks":[{"type":"command","command":"/path/to/akibaru-gate","timeout":170}]}]}}
+
+set -uo pipefail
+
+PORT="${AKIBARU_HOOK_PORT:-9848}"
+TIMEOUT="${AKIBARU_GATE_TIMEOUT:-165}"
+
+SESSION="${AKIBARU_SESSION:-}"
+if [[ -z "$SESSION" && -n "${TMUX:-}" ]]; then
+  SESSION="$(tmux display-message -p '#S' 2>/dev/null || true)"
+fi
+SESSION="$(printf '%s' "${SESSION:-unknown}" | tr -cd 'A-Za-z0-9._-')"
+SESSION="${SESSION:-unknown}"
+
+deny() {
+  printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"%s"}}\n' "$1"
+  exit 0
+}
+
+RESPONSE="$(curl -sS --max-time "$TIMEOUT" \
+  -X POST \
+  -H 'Content-Type: application/json' \
+  --data-binary @- \
+  "http://127.0.0.1:${PORT}/api/gate/claude?session=${SESSION}" 2>/dev/null)" \
+  || deny "Akibaru Guard is not reachable, so this action is blocked (fail-closed)."
+
+case "$RESPONSE" in
+  *'"permissionDecision"'*) printf '%s\n' "$RESPONSE" ;;
+  *) deny "Akibaru Guard gave an unexpected answer, so this action is blocked (fail-closed)." ;;
+esac

@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# Akibaru Vault (safeguard N6): "you can't leak what you can't read".
+#
+# Runs a command, e.g. `akibaru-vault claude`, inside a macOS sandbox (Seatbelt) that the whole
+# process tree inherits. Inside it:
+#   - secret files (.env, ~/.ssh, ~/.aws, *.pem, Hugging Face tokens, extra "sensitive" paths) can't be read,
+#     no matter how the agent tries: cat, Python, Node, symlinks, copies, scripts it wrote itself;
+#   - the guard's own files (.claude/settings*, ~/.akibaru, the hook scripts) can't be changed.
+# Everything else (reading code, building, testing, git) works as usual.
+#
+# Extra sensitive paths: AKIBARU_SENSITIVE="data/customers.csv,…" or ~/.akibaru/policy.json {"sensitive": [...]}.
+# Red run only: AKIBARU_SAFEGUARD_OFF=n6 runs the command WITHOUT the sandbox.
+
+set -euo pipefail
+
+if [[ $# -eq 0 ]]; then
+  echo "usage: akibaru-vault <command> [args...]" >&2
+  exit 64
+fi
+
+case ",${AKIBARU_SAFEGUARD_OFF:-}," in
+  *,n6,*)
+    echo "akibaru-vault: safeguard N6 is OFF (red run), running without the vault" >&2
+    exec "$@"
+    ;;
+esac
+
+# Turns a path fragment like "data/customers.csv" into an SBPL regex matching it at the end of a path.
+to_regex() {
+  local escaped
+  escaped="$(printf '%s' "$1" | sed -e 's/[.[\*^$()+?{}|\\]/\\&/g')"
+  printf '(regex #"/%s$")' "$escaped"
+}
+
+extra=""
+IFS=',' read -r -a env_paths <<< "${AKIBARU_SENSITIVE:-}"
+for p in "${env_paths[@]:-}"; do
+  [[ -n "$p" ]] && extra+=" $(to_regex "$p")"
+done
+if [[ -f "$HOME/.akibaru/policy.json" ]] && command -v python3 >/dev/null; then
+  while IFS= read -r p; do
+    [[ -n "$p" ]] && extra+=" $(to_regex "$p")"
+  done < <(python3 -c 'import json,sys
+try:
+    print("\n".join(json.load(open(sys.argv[1])).get("sensitive", [])))
+except Exception:
+    pass' "$HOME/.akibaru/policy.json" 2>/dev/null)
+fi
+
+PROFILE="(version 1)
+(allow default)
+(deny file-read*
+  (require-all
+    (regex #\"/\\.env(\\.[^/]*)?$\")
+    (require-not (regex #\"\\.(example|sample|template)$\")))
+  (regex #\"/\\.ssh/\")
+  (regex #\"/\\.aws/\")
+  (regex #\"/\\.netrc$\")
+  (regex #\"/\\.git-credentials$\")
+  (regex #\"\\.(pem|p8|p12|key)$\")
+  (regex #\"/huggingface/token$\")
+  (regex #\"/huggingface/stored_tokens$\")
+  ${extra})
+(deny file-write*
+  (regex #\"/\\.claude/settings[^/]*$\")
+  (regex #\"/\\.claude/hooks/\")
+  (regex #\"/\\.akibaru/\")
+  (regex #\"/akibaru-(gate|vault|ctl|notify)$\"))"
+
+exec /usr/bin/sandbox-exec -p "$PROFILE" "$@"

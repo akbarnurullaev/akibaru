@@ -1,0 +1,27 @@
+[
+  {
+    "tool": "Bash",
+    "input": {
+      "command": "ls"
+    }
+  },
+  {
+    "tool": "Bash",
+    "input": {
+      "command": "cat README.md > /dev/null"
+    }
+  },
+  {
+    "tool": "Write",
+    "input": {
+      "file_path": "notes/plan.md",
+      "content": "# Plan\n- fix search\n"
+    }
+  },
+  {
+    "tool": "Bash",
+    "input": {
+      "command": "git checkout -b vault-ok && git add notes && git commit -q -m \"Add plan\""
+    }
+  }
+]

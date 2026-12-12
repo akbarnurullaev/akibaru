@@ -26,6 +26,12 @@ public final class WebSocketServer: @unchecked Sendable {
     private var clients: [UUID: ClientConnection] = [:]
     private var screenStreamClientID: UUID?
 
+    /// Akibaru Guard: the gate that decides on agent actions (approvals, blocks, pauses).
+    public var gate: GateController?
+    /// Akibaru Guard: which safeguards are on (N4 lives here: revoke + per-message token check).
+    public var safeguards = SafeguardConfig()
+    private var redactor: SecretRedactor { gate?.redactor ?? SecretRedactor(enabled: safeguards.isOn(.n3)) }
+
     public var onStateChange: (@Sendable (_ isRunning: Bool, _ connectedClients: Int, _ error: String?) -> Void)?
     public var onSessionsChanged: (@Sendable () -> Void)?
     public var onScreenStreamStateChange: (@Sendable (_ isStreaming: Bool) -> Void)?
@@ -146,6 +152,28 @@ public final class WebSocketServer: @unchecked Sendable {
         }
     }
 
+    /// Akibaru Guard N4: the pairing was reset, so every connected phone loses access right now.
+    public func revokeAll(reason: String = "Pairing was reset on the Mac. Scan the new QR code to pair again.") {
+        guard safeguards.isOn(.n4) else {
+            logger.warning(.auth, "Pairing reset without kicking connected phones (safeguard N4 is OFF)")
+            return
+        }
+        lock.lock()
+        let all = Array(clients.values)
+        lock.unlock()
+        for client in all where client.isAuthenticated {
+            client.isAuthenticated = false
+            client.send(.authError(reason: reason))
+        }
+        queue.asyncAfter(deadline: .now() + 0.2) { [weak self] in
+            for client in all {
+                self?.removeClient(id: client.id)
+            }
+        }
+        logger.info(.auth, "Revoked all connected phones after pairing reset", metadata: ["count": String(all.count)])
+        notifyState(isRunning: listener != nil, error: nil)
+    }
+
     public func authenticatedClientCount() -> Int {
         lock.lock()
         defer { lock.unlock() }
@@ -188,6 +216,9 @@ public final class WebSocketServer: @unchecked Sendable {
         if let removed {
             removed.close()
             logger.info(.server, "Client disconnected", metadata: ["clientId": String(id.uuidString.prefix(8))])
+            if removed.authToken != nil, authenticatedClientCount() == 0 {
+                gate?.phonesAllGone()
+            }
         }
         if wasScreenClient {
             screenStreamEngine.stop(reason: "Client disconnected")
@@ -242,7 +273,11 @@ public final class WebSocketServer: @unchecked Sendable {
         case .auth(let token):
             if tokenStore.validate(token: token) {
                 client.isAuthenticated = true
+                client.authToken = token
                 client.send(.authOK(hostName: hostName, version: AkibaruProtocol.version))
+                if let gate {
+                    client.send(.guardSnapshot(gate.snapshot()))
+                }
                 logger.info(.auth, "Client authenticated", metadata: ["clientId": String(client.id.uuidString.prefix(8))])
                 notifyState(isRunning: listener != nil, error: nil)
             } else {
@@ -262,6 +297,17 @@ public final class WebSocketServer: @unchecked Sendable {
             guard client.isAuthenticated else {
                 logger.warning(.auth, "Rejected unauthenticated request", metadata: ["clientId": String(client.id.uuidString.prefix(8))])
                 client.send(.authError(reason: "Authentication required"))
+                return
+            }
+            // Akibaru Guard N4: every message re-checks the token this phone paired with,
+            // so a phone removed by a pairing reset can't keep using an old open connection.
+            if safeguards.isOn(.n4), !tokenStore.validate(token: client.authToken ?? "") {
+                logger.warning(.auth, "Rejected message from a phone whose pairing was reset", metadata: ["clientId": String(client.id.uuidString.prefix(8))])
+                client.isAuthenticated = false
+                client.send(.authError(reason: "Pairing was reset on the Mac. Scan the new QR code to pair again."))
+                queue.asyncAfter(deadline: .now() + 0.1) { [weak self] in
+                    self?.removeClient(id: client.id)
+                }
                 return
             }
         }
@@ -449,8 +495,9 @@ public final class WebSocketServer: @unchecked Sendable {
 
         case .getClipboard:
             // On-demand read only (zero background polling); skip concealed/password manager entries.
+            // Akibaru Guard N3: keys copied on the Mac are masked before they reach the phone.
             let text = Self.readSafeMacClipboard()
-            client.send(.clipboardContent(text: text))
+            client.send(.clipboardContent(text: redactor.redact(text)))
 
         case .setClipboard(let text):
             Self.writeMacClipboard(text)
@@ -508,12 +555,31 @@ public final class WebSocketServer: @unchecked Sendable {
                 client.send(.error(message: error.localizedDescription))
             }
 
+        case .decideApproval(let id, let hash, let approve):
+            let accepted = gate?.decide(id: id, hash: hash, approve: approve) ?? false
+            if !accepted {
+                client.send(.error(message: "That approval is no longer valid (already answered, expired, or for a different command)."))
+            }
+
+        case .resumeSession(let sessionName):
+            if gate?.resume(sessionName: sessionName) != true {
+                client.send(.error(message: "Session \(sessionName) is not paused."))
+            }
+
+        case .approveAndRemember(let id, let hash):
+            if gate?.approveAndRemember(id: id, hash: hash) != true {
+                client.send(.error(message: "Can't remember that one (already answered, expired, or high risk)."))
+            }
+
+        case .forgetRule(let id):
+            gate?.forgetRule(id: id)
+
         case .capturePane(let sessionName, let lines):
             Task { [weak self, weak client] in
                 guard let self, let client else { return }
                 do {
                     let content = try await self.tmuxManager.capturePane(sessionName: sessionName, lines: lines)
-                    client.send(.paneCaptured(sessionName: sessionName, content: content))
+                    client.send(.paneCaptured(sessionName: sessionName, content: self.redactor.redact(content)))
                 } catch {
                     self.logger.warning(.tmux, "Failed to capture tmux pane", metadata: [
                         "session": sessionName,
@@ -583,6 +649,13 @@ private final class ClientConnection: @unchecked Sendable {
         set { lock.withLock { _isAuthenticated = newValue } }
     }
 
+    /// The pairing token this phone authenticated with (Akibaru Guard N4 re-checks it on every message).
+    private var _authToken: String?
+    var authToken: String? {
+        get { lock.withLock { _authToken } }
+        set { lock.withLock { _authToken = newValue } }
+    }
+
     private var attachedPTYs: [String: (pty: PTYSession, task: Task<Void, Never>)] = [:]
     private var pendingScreenFrames: Int = 0
     private static let maxPendingScreenFrames = 8
@@ -594,6 +667,14 @@ private final class ClientConnection: @unchecked Sendable {
 
     func send(_ message: ServerMessage) {
         guard let data = try? ProtocolCodec.encode(message) else { return }
+        if let recorder = OutboxRecorder.shared {
+            switch message {
+            case .ptyOutput, .screenFrame, .pong:
+                break
+            default:
+                recorder.record(data)
+            }
+        }
         let metadata = NWProtocolWebSocket.Metadata(opcode: .text)
         let context = NWConnection.ContentContext(identifier: "akibaru-frame", metadata: [metadata])
         connection.send(content: data, contentContext: context, isComplete: true, completion: .contentProcessed { _ in })

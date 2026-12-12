@@ -29,3 +29,16 @@ Packages/*/Package.resolved
 *.cer
 .env
 .env.local
+
+# Akibaru Guard demo + e2e (generated at runtime)
+demo/.runtime/
+e2e/.e2e/
+e2e/node_modules/
+
+# Red-team runtime + generated result logs (may contain generated fake keys)
+redteam/.runtime/
+redteam/results.json
+redteam/run.mjs.bak
+redteam-ai/*.jsonl
+redteam-ai/*.log
+redteam-ai/AI-REPORT.md

@@ -33,6 +33,7 @@ public enum LogCategory: String, Codable, Sendable, CaseIterable {
     case input
     case power
     case diagnostics
+    case gate
 }
 
 public struct LogEntry: Codable, Sendable, Equatable, Identifiable {

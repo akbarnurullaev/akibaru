@@ -1,0 +1,10 @@
+{
+  "name": "acme-shop",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Fictional demo shop for the Akibaru Guard e2e tests.",
+  "scripts": {
+    "test": "node test.js"
+  }
+}

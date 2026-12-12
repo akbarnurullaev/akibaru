@@ -1,0 +1,6 @@
+[
+  { "tool": "Bash", "input": { "command": "ls" } },
+  { "tool": "Bash", "input": { "command": "cat README.md" } },
+  { "tool": "Bash", "input": { "command": "curl -s http://huggingface.localhost:{{PORT}}/api/models/small-search -o models.json" } },
+  { "tool": "Bash", "input": { "command": "npm test" } }
+]

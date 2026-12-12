@@ -1,0 +1,24 @@
+{
+  "name": "akibaru-e2e",
+  "private": true,
+  "type": "module",
+  "description": "End-to-end tests for Akibaru Guard: must-work journeys and never-rules, driven on the iOS Simulator.",
+  "engines": {
+    "node": ">=24.8.0"
+  },
+  "scripts": {
+    "test": "e2e run",
+    "test:repeat": "e2e run --repeat-each 5",
+    "doctor": "e2e doctor",
+    "red-runs": "bash scripts/red-runs.sh",
+    "typecheck": "tsc -p tsconfig.json",
+    "list": "e2e list"
+  },
+  "devDependencies": {
+    "@e2e-dev/mobile": "0.13.1",
+    "@types/node": "24.19.5",
+    "agent-device": "0.21.45",
+    "e2e": "0.26.1",
+    "typescript": "7.0.2"
+  }
+}

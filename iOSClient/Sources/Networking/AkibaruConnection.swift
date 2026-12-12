@@ -56,6 +56,13 @@ final class AkibaruConnection: ObservableObject {
     @Published var lastErrorMessage: String?
     @Published var statusToastMessage: String?
 
+    // Akibaru Guard state
+    @Published private(set) var pendingApprovals: [ApprovalRequestInfo] = []
+    @Published private(set) var gateEvents: [GateEventInfo] = []
+    @Published private(set) var pausedSessions: [PausedSessionInfo] = []
+    @Published private(set) var rememberedRules: [RememberedRule] = []
+    @Published private(set) var awayStats: GuardStats?
+
     // Phase 2: Remote Mac Screen state
     @Published private(set) var screenTargets: [ScreenTarget] = []
     @Published private(set) var isLoadingScreenTargets: Bool = false
@@ -161,7 +168,52 @@ final class AkibaruConnection: ObservableObject {
         activeScreenStream = nil
         attachedSessions.removeAll()
         ptyBuffers.removeAll()
+        pendingApprovals = []
+        gateEvents = []
+        pausedSessions = []
+        rememberedRules = []
+        awayStats = nil
         state = .unpaired
+    }
+
+    // MARK: - Akibaru Guard
+
+    /// Approves exactly this pending action (the host checks the hash, so it can't unlock anything else).
+    func approve(_ request: ApprovalRequestInfo) {
+        logger.info(.network, "Guard: approving '\(request.displayCommand)' for \(request.sessionName)")
+        send(.decideApproval(id: request.id, hash: request.hash, approve: true))
+        pendingApprovals.removeAll { $0.id == request.id }
+    }
+
+    func deny(_ request: ApprovalRequestInfo) {
+        logger.info(.network, "Guard: denying '\(request.displayCommand)' for \(request.sessionName)")
+        send(.decideApproval(id: request.id, hash: request.hash, approve: false))
+        pendingApprovals.removeAll { $0.id == request.id }
+    }
+
+    /// Approves this action and remembers a narrow "Always allow" rule for its kind (normal risk only).
+    func approveAndRemember(_ request: ApprovalRequestInfo) {
+        logger.info(.network, "Guard: always-allow '\(request.displayCommand)' for \(request.sessionName)")
+        send(.approveAndRemember(id: request.id, hash: request.hash))
+        pendingApprovals.removeAll { $0.id == request.id }
+    }
+
+    func forgetRule(_ rule: RememberedRule) {
+        send(.forgetRule(id: rule.id))
+        rememberedRules.removeAll { $0.id == rule.id }
+    }
+
+    func resume(sessionName: String) {
+        logger.info(.network, "Guard: resuming paused session \(sessionName)")
+        send(.resumeSession(sessionName: sessionName))
+    }
+
+    private func recordGateEvent(_ event: GateEventInfo) {
+        gateEvents.removeAll { $0.id == event.id }
+        gateEvents.insert(event, at: 0)
+        if gateEvents.count > 30 {
+            gateEvents.removeLast(gateEvents.count - 30)
+        }
     }
 
     func connect() {
@@ -675,6 +727,40 @@ final class AkibaruConnection: ObservableObject {
             isCapturingPane = false
             capturedPaneContent[sessionName] = content
             logger.info(.pty, "Captured pane for '\(sessionName)' (\(content.count) chars)")
+
+        case .guardSnapshot(let snapshot):
+            pendingApprovals = snapshot.approvals
+            pausedSessions = snapshot.paused
+            gateEvents = snapshot.recentEvents
+            rememberedRules = snapshot.rules ?? []
+            awayStats = snapshot.stats
+
+        case .approvalRequested(let request):
+            pendingApprovals.removeAll { $0.id == request.id }
+            pendingApprovals.append(request)
+            Haptics.notification(.warning)
+
+        case .approvalResolved(let id, _):
+            pendingApprovals.removeAll { $0.id == id }
+
+        case .gateEvent(let event):
+            recordGateEvent(event)
+            if event.kind == .blocked {
+                Haptics.notification(.error)
+            }
+
+        case .sessionPaused(let info):
+            pausedSessions.removeAll { $0.sessionName == info.sessionName }
+            pausedSessions.append(info)
+
+        case .sessionResumed(let sessionName):
+            pausedSessions.removeAll { $0.sessionName == sessionName }
+
+        case .rulesUpdated(let rules):
+            rememberedRules = rules
+
+        case .guardStats(let stats):
+            awayStats = stats
         }
     }
 

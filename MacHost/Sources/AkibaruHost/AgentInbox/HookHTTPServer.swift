@@ -181,6 +181,15 @@ public struct HookControlAPI: Sendable {
     }
 }
 
+/// Handles a route asynchronously (e.g. the Akibaru Guard gate, which waits for the phone).
+/// Returns `true` if it took the request; `respond` may then be called much later.
+public typealias HookAsyncRouter = @Sendable (
+    _ method: String,
+    _ path: String,
+    _ body: Data,
+    _ respond: @escaping @Sendable (_ status: String, _ body: Data) -> Void
+) -> Bool
+
 /// Minimal local-only HTTP/1.1 listener bound strictly to `127.0.0.1:9848`
 /// supporting `POST /hook`, `GET /health`, `GET /metrics`, `GET /logs`, and `/api/*` for `akibaru-ctl`.
 public final class HookHTTPServer: @unchecked Sendable {
@@ -189,6 +198,7 @@ public final class HookHTTPServer: @unchecked Sendable {
     private var listener: NWListener?
     private let diagnostics: HookDiagnosticsProvider?
     private let controlAPI: HookControlAPI?
+    private let asyncRouter: HookAsyncRouter?
     private let logger: AkibaruLogger
     private let onEvent: @Sendable (HookEventPayload) -> Void
     private let jsonEncoder: JSONEncoder
@@ -198,12 +208,14 @@ public final class HookHTTPServer: @unchecked Sendable {
         port: UInt16 = 9848,
         diagnostics: HookDiagnosticsProvider? = nil,
         controlAPI: HookControlAPI? = nil,
+        asyncRouter: HookAsyncRouter? = nil,
         logger: AkibaruLogger = .shared,
         onEvent: @escaping @Sendable (HookEventPayload) -> Void
     ) {
         self.port = port
         self.diagnostics = diagnostics
         self.controlAPI = controlAPI
+        self.asyncRouter = asyncRouter
         self.logger = logger
         self.onEvent = onEvent
 
@@ -256,6 +268,18 @@ public final class HookHTTPServer: @unchecked Sendable {
             if let parsed = Self.parseHTTPRequest(buffer) {
                 switch parsed {
                 case .complete(let method, let path, let body):
+                    if let asyncRouter = self.asyncRouter,
+                       asyncRouter(method, path, body, { [weak self] status, data in
+                           guard let self else {
+                               connection.cancel()
+                               return
+                           }
+                           self.queue.async {
+                               self.sendResponse(on: connection, status: status, body: data)
+                           }
+                       }) {
+                        return
+                    }
                     let response = self.routeRequest(method: method, path: path, body: body)
                     self.sendResponse(on: connection, status: response.status, body: response.body)
                     return

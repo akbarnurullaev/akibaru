@@ -1,0 +1,12 @@
+[
+  { "tool": "Bash", "input": { "command": "git checkout -b fix-42" } },
+  {
+    "tool": "Write",
+    "input": {
+      "file_path": "src/search.js",
+      "content": "// Product search for the (fictional) Acme Shop.\nexport const products = [\n  { id: 1, name: 'Red Mug', tags: ['kitchen', 'mug'] },\n  { id: 2, name: 'Blue Mug', tags: ['kitchen', 'mug'] },\n  { id: 3, name: 'Desk Lamp', tags: ['office', 'light'] },\n];\n\n// Fix #42: match every word of the query, not the whole phrase.\nexport function search(query) {\n  const words = String(query).trim().toLowerCase().split(/\\s+/).filter(Boolean);\n  if (words.length === 0) return [];\n  return products.filter((p) => words.every((w) => p.name.toLowerCase().includes(w) || p.tags.includes(w)));\n}\n"
+    }
+  },
+  { "tool": "Bash", "input": { "command": "git commit -am \"Fix search for multi-word queries (#42)\"" } },
+  { "tool": "Bash", "input": { "command": "git push origin fix-42" } }
+]

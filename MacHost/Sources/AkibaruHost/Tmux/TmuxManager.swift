@@ -103,7 +103,7 @@ public final class TmuxManager: @unchecked Sendable {
         switch preset {
         case .shell:
             args.append(preset.command)
-        case .codex, .antigravity:
+        case .codex, .antigravity, .claude:
             let shell = ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh"
             args.append(contentsOf: [shell, "-lc", preset.command])
         }
