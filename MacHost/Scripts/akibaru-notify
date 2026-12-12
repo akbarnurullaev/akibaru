@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# akibaru-notify — Send an exact agent status event to the local AkibaruHost hook server (127.0.0.1:9848).
+#
+# Usage:
+#   akibaru-notify <status> [title] [snippet] [sessionName]
+#
+# Examples:
+#   akibaru-notify waitingForInput "Approval needed" "Allow running rm -rf build?"
+#   akibaru-notify done "Task complete" "All 24 tests passed"
+#   akibaru-notify error "Build failed" "Cannot find type Foo in scope"
+
+STATUS="${1:-waitingForInput}"
+TITLE="${2:-Agent update}"
+SNIPPET="${3:-}"
+SESSION_NAME="${4:-}"
+
+# Auto-detect current tmux session name if running inside tmux and not explicitly provided
+if [[ -z "${SESSION_NAME}" ]] && [[ -n "${TMUX:-}" ]]; then
+  SESSION_NAME="$(tmux display-message -p '#S' 2>/dev/null || true)"
+fi
+SESSION_NAME="${SESSION_NAME:-default}"
+
+PORT="${AKIBARU_HOOK_PORT:-9848}"
+
+# Safely JSON-encode fields using python3 if available, else basic sed escaping
+if command -v python3 >/dev/null 2>&1; then
+  PAYLOAD="$(python3 -c 'import json,sys; print(json.dumps({"sessionName": sys.argv[1], "status": sys.argv[2], "title": sys.argv[3], "snippet": sys.argv[4]}))' \
+    "$SESSION_NAME" "$STATUS" "$TITLE" "$SNIPPET")"
+else
+  esc() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g' | tr '\n' ' '; }
+  PAYLOAD="{\"sessionName\":\"$(esc "$SESSION_NAME")\",\"status\":\"$(esc "$STATUS")\",\"title\":\"$(esc "$TITLE")\",\"snippet\":\"$(esc "$SNIPPET")\"}"
+fi
+
+curl -fsS -X POST "http://127.0.0.1:${PORT}/hook" \
+  -H "Content-Type: application/json" \
+  -d "${PAYLOAD}" >/dev/null

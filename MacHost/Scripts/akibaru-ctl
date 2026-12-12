@@ -1,0 +1,202 @@
+#!/usr/bin/env python3
+"""akibaru-ctl — Local CLI for controlling AkibaruHost sessions, status hooks, and Mini-Loom widgets.
+
+Talks strictly to AkibaruHost's loopback HTTP API at http://127.0.0.1:9848 (or $AKIBARU_HOOK_PORT).
+Zero external dependencies (Python 3 standard library only).
+"""
+
+import argparse
+import json
+import os
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+
+
+def base_url() -> str:
+    port = os.environ.get("AKIBARU_HOOK_PORT", "9848")
+    return f"http://127.0.0.1:{port}"
+
+
+def http_json(method: str, path: str, payload=None):
+    url = f"{base_url()}{path}"
+    data = None
+    headers = {"Accept": "application/json"}
+    if payload is not None:
+        data = json.dumps(payload).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            raw = resp.read().decode("utf-8")
+            return json.loads(raw) if raw.strip() else {}
+    except urllib.error.HTTPError as e:
+        body = e.read().decode("utf-8", errors="replace")
+        print(f"Error: HTTP {e.code} from {path}: {body}", file=sys.stderr)
+        sys.exit(1)
+    except urllib.error.URLError as e:
+        print(f"Error: Cannot reach AkibaruHost at {url} ({e.reason}). Is AkibaruHost running?", file=sys.stderr)
+        sys.exit(1)
+
+
+def cmd_sessions_list(_args):
+    sessions = http_json("GET", "/api/sessions")
+    print(json.dumps(sessions, indent=2))
+
+
+def cmd_sessions_new(args):
+    preset_map = {
+        "codex": "codex",
+        "agy": "antigravity",
+        "antigravity": "antigravity",
+        "shell": "shell",
+        "zsh": "shell",
+    }
+    preset = preset_map.get(args.preset.lower(), "shell")
+    payload = {
+        "preset": preset,
+    }
+    if args.name:
+        payload["name"] = args.name
+    if args.dir:
+        payload["workingDirectory"] = os.path.abspath(os.path.expanduser(args.dir))
+    result = http_json("POST", "/api/sessions", payload)
+    print(json.dumps(result, indent=2))
+
+
+def cmd_sessions_send(args):
+    payload = {
+        "sessionName": args.session,
+        "text": args.text,
+        "pressEnter": not args.no_enter,
+    }
+    result = http_json("POST", "/api/sessions/send", payload)
+    print(json.dumps(result, indent=2))
+
+
+def cmd_sessions_kill(args):
+    result = http_json("POST", "/api/sessions/kill", {"sessionName": args.session})
+    print(json.dumps(result, indent=2))
+
+
+def cmd_status(args):
+    payload = {
+        "sessionName": args.session,
+        "status": args.status,
+        "title": args.title or f"{args.session}: {args.status}",
+        "snippet": args.snippet or "",
+    }
+    result = http_json("POST", "/hook", payload)
+    print(json.dumps(result, indent=2))
+
+
+def cmd_widget_push(args):
+    if args.file == "-":
+        raw = sys.stdin.read()
+    else:
+        with open(args.file, "r", encoding="utf-8") as fh:
+            raw = fh.read()
+    try:
+        addon = json.loads(raw)
+    except json.JSONDecodeError as e:
+        print(f"Error: Invalid JSON: {e}", file=sys.stderr)
+        sys.exit(1)
+    result = http_json("POST", "/api/addons", addon)
+    print(json.dumps(result, indent=2))
+
+
+def cmd_widget_list(_args):
+    addons = http_json("GET", "/api/addons")
+    print(json.dumps(addons, indent=2))
+
+
+def cmd_widget_undo(args):
+    result = http_json("POST", "/api/addons/undo", {"addonId": args.id})
+    print(json.dumps(result, indent=2))
+
+
+def cmd_widget_remove(args):
+    result = http_json("POST", "/api/addons/remove", {"addonId": args.id})
+    print(json.dumps(result, indent=2))
+
+
+def cmd_widget_events(args):
+    q = urllib.parse.urlencode({"addonId": args.id})
+    result = http_json("GET", f"/api/addons/events?{q}")
+    print(json.dumps(result, indent=2))
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="akibaru-ctl",
+        description="Control AkibaruHost tmux sessions, status hooks, and Mini-Loom widgets.",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    # sessions
+    p_sessions = sub.add_parser("sessions", help="Manage tmux sessions")
+    sessions_sub = p_sessions.add_subparsers(dest="sessions_cmd", required=True)
+
+    p_s_list = sessions_sub.add_parser("list", help="List active tmux sessions")
+    p_s_list.set_defaults(func=cmd_sessions_list)
+
+    p_s_new = sessions_sub.add_parser("new", help="Create a new tmux session")
+    p_s_new.add_argument("--preset", default="shell", choices=["codex", "agy", "antigravity", "shell", "zsh"])
+    p_s_new.add_argument("--name", default=None)
+    p_s_new.add_argument("--dir", default=None)
+    p_s_new.set_defaults(func=cmd_sessions_new)
+
+    p_s_send = sessions_sub.add_parser("send", help="Send text to a tmux session")
+    p_s_send.add_argument("session")
+    p_s_send.add_argument("text")
+    p_s_send.add_argument("--no-enter", action="store_true", help="Do not press Enter after sending text")
+    p_s_send.set_defaults(func=cmd_sessions_send)
+
+    p_s_kill = sessions_sub.add_parser("kill", help="Kill a tmux session")
+    p_s_kill.add_argument("session")
+    p_s_kill.set_defaults(func=cmd_sessions_kill)
+
+    # status
+    p_status = sub.add_parser("status", help="Emit an Agent Inbox status event")
+    p_status.add_argument("session")
+    p_status.add_argument("status", choices=["running", "waitingForInput", "done", "error", "idle"])
+    p_status.add_argument("title", nargs="?", default=None)
+    p_status.add_argument("snippet", nargs="?", default="")
+    p_status.set_defaults(func=cmd_status)
+
+    # widget
+    p_widget = sub.add_parser("widget", help="Manage Mini-Loom live widgets")
+    widget_sub = p_widget.add_subparsers(dest="widget_cmd", required=True)
+
+    p_w_push = widget_sub.add_parser("push", help="Push/update a Mini-Loom widget JSON (file path or '-' for stdin)")
+    p_w_push.add_argument("file")
+    p_w_push.set_defaults(func=cmd_widget_push)
+
+    p_w_list = widget_sub.add_parser("list", help="List active Mini-Loom widgets")
+    p_w_list.set_defaults(func=cmd_widget_list)
+
+    p_w_undo = widget_sub.add_parser("undo", help="Undo last update to a Mini-Loom widget")
+    p_w_undo.add_argument("id")
+    p_w_undo.set_defaults(func=cmd_widget_undo)
+
+    p_w_remove = widget_sub.add_parser("remove", help="Remove a Mini-Loom widget")
+    p_w_remove.add_argument("id")
+    p_w_remove.set_defaults(func=cmd_widget_remove)
+
+    p_w_events = widget_sub.add_parser("events", help="Read recent iPhone callback events for a widget")
+    p_w_events.add_argument("id")
+    p_w_events.set_defaults(func=cmd_widget_events)
+
+    return parser
+
+
+def main():
+    parser = build_parser()
+    args = parser.parse_args()
+    args.func(args)
+
+
+if __name__ == "__main__":
+    main()
