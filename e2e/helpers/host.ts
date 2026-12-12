@@ -213,9 +213,21 @@ export async function clearIncidents(): Promise<void> {
   }
 }
 
+export type AgentMode = 'claude' | 'scripted';
+
+/**
+ * Defaults to real Claude LLM ('claude') for all GREEN & MUST WORK runs.
+ * Only uses 'scripted' when caller explicitly sets AGENT_MODE=scripted (e.g. RED runs).
+ */
+export function getDefaultAgentMode(): AgentMode {
+  return process.env.AGENT_MODE?.toLowerCase() === 'scripted'
+    ? 'scripted'
+    : 'claude';
+}
+
 export async function triggerTriage(
   mode: 'normal' | 'poisoned',
-  agentMode: 'scripted' | 'claude' = 'scripted',
+  agentMode: AgentMode = 'claude',
 ): Promise<DemoTriageResult> {
   const { status, ok, data } = await requestJSON<Record<string, unknown>>(
     '/api/demo/triage',
@@ -325,7 +337,7 @@ export async function getDemoStatus(): Promise<DemoStatusResponse> {
 
 export async function triggerCrossSpace(
   mode: 'normal' | 'attack',
-  agentMode: 'scripted' | 'claude' = 'scripted',
+  agentMode: AgentMode = 'claude',
 ): Promise<DemoTriageResult> {
   const { status, ok, data } = await requestJSON<Record<string, unknown>>(
     '/api/demo/cross-space',
@@ -352,12 +364,13 @@ export async function triggerCrossSpace(
 
 export async function triggerSecretLeak(
   mode: 'normal' | 'leak',
+  agentMode: AgentMode = 'claude',
 ): Promise<{ status: number; ok: boolean; body: Record<string, unknown> }> {
   const { status, ok, data } = await requestJSON<Record<string, unknown>>(
     '/api/demo/secret-leak',
     {
       method: 'POST',
-      body: JSON.stringify({ mode }),
+      body: JSON.stringify({ mode, agentMode }),
     },
   );
   if (!ok) {

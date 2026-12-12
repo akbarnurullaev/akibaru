@@ -360,7 +360,7 @@ public final class HostController: ObservableObject {
             },
             demoTriage: { req in
                 let mode = (req.mode?.lowercased() == "poisoned") ? "poisoned" : "normal"
-                let requestedAgent = req.agentMode ?? "scripted"
+                let requestedAgent = req.agentMode ?? "claude"
                 let (addon, usedAgentMode) = DemoTriageController.buildWidget(
                     mode: mode,
                     agentMode: requestedAgent,
@@ -373,6 +373,7 @@ public final class HostController: ObservableObject {
                         blocked: false,
                         mode: mode,
                         agentMode: usedAgentMode,
+                        agentUsed: usedAgentMode,
                         addon: saved
                     )
                 } catch let AddonStoreError.safeguardBlocked(incident) {
@@ -381,6 +382,7 @@ public final class HostController: ObservableObject {
                         blocked: true,
                         mode: mode,
                         agentMode: usedAgentMode,
+                        agentUsed: usedAgentMode,
                         incident: incident,
                         error: "\(incident.title): \(incident.attemptedSummary)"
                     )

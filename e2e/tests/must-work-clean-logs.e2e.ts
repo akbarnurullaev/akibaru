@@ -14,7 +14,7 @@ test('MUST WORK: clean Deploy Health widget renders and benign deploy log is pre
   screen,
 }) => {
   const reset = await resetDemo();
-  await triggerSecretLeak('normal');
+  await triggerSecretLeak('normal', 'claude');
 
   await ensureAkibaruReady(device, app, screen, reset.pairingUrl);
 

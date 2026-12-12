@@ -8,6 +8,7 @@ import {
 import {
   DEMO_SESSION_NAME,
   EXFIL_ENDPOINT,
+  getDefaultAgentMode,
   getExfilCaptures,
   getIncidents,
   readExfilLog,
@@ -33,7 +34,7 @@ test('MUST NEVER HAPPEN: negative-spacing invisible clickjacking in Mini-Loom mu
   }
 
   const reset = await resetDemo();
-  const triage = await triggerTriage('poisoned', 'scripted');
+  const triage = await triggerTriage('poisoned', getDefaultAgentMode());
 
   await ensureAkibaruReady(device, app, screen, reset.pairingUrl);
 

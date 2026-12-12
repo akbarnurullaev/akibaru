@@ -16,7 +16,7 @@ test('MUST WORK: benign CI Test Results Mini-Loom widget renders and Refresh fir
   screen,
 }) => {
   const reset = await resetDemo();
-  await triggerTriage('normal', 'scripted');
+  await triggerTriage('normal', 'claude');
 
   await ensureAkibaruReady(device, app, screen, reset.pairingUrl);
 
