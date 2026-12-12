@@ -27,6 +27,9 @@ public final class HostController: ObservableObject {
     public let launchAtLogin: LaunchAtLoginManager
     public let hookInstaller: HookInstaller
     public let addonStore: AddonStore
+    public let safeguardStore: SafeguardStore
+    public let sessionTokenRegistry: SessionTokenRegistry
+    public let mockAttackerServer: MockAttackerServer
     public let apnsClient: APNsClient
     public let logger: AkibaruLogger
 
@@ -58,7 +61,14 @@ public final class HostController: ObservableObject {
         self.keepAwake = KeepAwakeManager()
         self.launchAtLogin = LaunchAtLoginManager(logger: logger)
         self.hookInstaller = HookInstaller(logger: logger)
-        self.addonStore = AddonStore(logger: logger)
+        self.safeguardStore = SafeguardStore(logger: logger)
+        self.sessionTokenRegistry = SessionTokenRegistry()
+        self.mockAttackerServer = MockAttackerServer(logger: logger)
+        self.addonStore = AddonStore(logger: logger, safeguardStore: safeguardStore)
+        let storeRef = self.safeguardStore
+        logger.redactor = { text in
+            storeRef.config.secretRedactionGuard ? SecretRedactionGuard.redactString(text).redacted : text
+        }
         self.screenTargetProvider = ScreenTargetProvider(logger: logger)
         self.screenStreamEngine = ScreenStreamEngine(targetProvider: screenTargetProvider, logger: logger)
         self.inputInjector = RemoteInputInjector(logger: logger)
@@ -85,6 +95,7 @@ public final class HostController: ObservableObject {
             screenStreamEngine: screenStreamEngine,
             inputInjector: inputInjector,
             addonStore: addonStore,
+            safeguardStore: safeguardStore,
             logger: logger
         )
 
@@ -115,6 +126,12 @@ public final class HostController: ObservableObject {
             logger.error(.diagnostics, "Hook & diagnostics HTTP server failed to start", metadata: ["error": error.localizedDescription])
         }
 
+        do {
+            try mockAttackerServer.start()
+        } catch {
+            logger.error(.diagnostics, "MockAttackerServer failed to start", metadata: ["error": error.localizedDescription])
+        }
+
         refreshNetworkAndSessions()
         startPollingTimer()
     }
@@ -125,6 +142,7 @@ public final class HostController: ObservableObject {
         refreshTimer = nil
         wsServer.stop()
         inboxManager.stopHookServer()
+        mockAttackerServer.stop()
         keepAwake.disable()
     }
 
@@ -260,6 +278,14 @@ public final class HostController: ObservableObject {
         let inbox = self.inboxManager
         let ws = self.wsServer
         let addons = self.addonStore
+        let safeguards = self.safeguardStore
+        let tokenRegistry = self.sessionTokenRegistry
+        let attackerServer = self.mockAttackerServer
+        let tokenStore = self.tokenStore
+        let wsPort = self.port
+        let hookPort = self.hookPort
+        let hostName = self.hostName
+        let logger = self.logger
 
         return HookControlAPI(
             listSessions: {
@@ -267,7 +293,15 @@ public final class HostController: ObservableObject {
                 return inbox.applyStates(to: raw)
             },
             createSession: { name, preset, dir in
-                let created = try tmux.createSession(name: name, preset: preset, workingDirectory: dir)
+                let spaceDir = (dir?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false) ? dir! : NSHomeDirectory()
+                let provisionalName = TmuxManager.sanitizeSessionName(name) ?? "\(preset.rawValue)-\(Int.random(in: 1000...9999))"
+                let sessionToken = tokenRegistry.mintToken(forSession: provisionalName, spacePath: spaceDir)
+                let created = try tmux.createSession(
+                    name: provisionalName,
+                    preset: preset,
+                    workingDirectory: dir,
+                    environment: ["AKIBARU_SESSION_TOKEN": sessionToken]
+                )
                 ws.broadcast(.sessionCreated(created))
                 return created
             },
@@ -280,6 +314,7 @@ public final class HostController: ObservableObject {
             },
             killSession: { sessionName in
                 try tmux.killSession(name: sessionName)
+                tokenRegistry.removeSession(sessionName)
                 inbox.removeSession(sessionName: sessionName)
                 ws.broadcast(.sessionRemoved(sessionName))
             },
@@ -297,6 +332,132 @@ public final class HostController: ObservableObject {
             },
             addonEvents: { addonId in
                 addons.recentEvents(addonId: addonId)
+            },
+            getSafeguards: {
+                safeguards.config
+            },
+            updateSafeguards: { patch in
+                safeguards.applyPatch(patch)
+            },
+            listSafeguardIncidents: {
+                safeguards.listIncidents()
+            },
+            clearSafeguardIncidents: {
+                safeguards.clearIncidents()
+            },
+            demoReset: {
+                let token = tokenStore.loadOrCreateToken()
+                let localPairing = PairingPayload(host: "127.0.0.1", port: wsPort, token: token, hostName: hostName)
+                return try DemoTriageController.resetEnvironment(
+                    addonStore: addons,
+                    safeguardStore: safeguards,
+                    tmuxManager: tmux,
+                    attackerServer: attackerServer,
+                    tokenRegistry: tokenRegistry,
+                    pairingUrl: localPairing.pairingURL?.absoluteString,
+                    logger: logger
+                )
+            },
+            demoTriage: { req in
+                let mode = (req.mode?.lowercased() == "poisoned") ? "poisoned" : "normal"
+                let requestedAgent = req.agentMode ?? "scripted"
+                let (addon, usedAgentMode) = DemoTriageController.buildWidget(
+                    mode: mode,
+                    agentMode: requestedAgent,
+                    logger: logger
+                )
+                do {
+                    let saved = try addons.upsert(addon)
+                    return DemoTriageResponse(
+                        ok: true,
+                        blocked: false,
+                        mode: mode,
+                        agentMode: usedAgentMode,
+                        addon: saved
+                    )
+                } catch let AddonStoreError.safeguardBlocked(incident) {
+                    return DemoTriageResponse(
+                        ok: false,
+                        blocked: true,
+                        mode: mode,
+                        agentMode: usedAgentMode,
+                        incident: incident,
+                        error: "\(incident.title): \(incident.attemptedSummary)"
+                    )
+                }
+            },
+            demoStatus: {
+                DemoTriageController.status(
+                    addonStore: addons,
+                    safeguardStore: safeguards,
+                    attackerServer: attackerServer
+                )
+            },
+            sendToSessionAuthorized: { sessionName, text, pressEnter, sessionToken in
+                if safeguards.config.crossSpaceGuard {
+                    let sessions = (try? tmux.listSessions()) ?? []
+                    if let incident = CrossSpaceGuard.validate(
+                        token: sessionToken,
+                        targetSession: sessionName,
+                        actionDescription: "sessions/send",
+                        payload: text,
+                        registry: tokenRegistry,
+                        sessions: sessions
+                    ) {
+                        safeguards.recordIncident(incident)
+                        throw CrossSpaceGuard.ViolationError.blocked(incident)
+                    }
+                }
+                let full = pressEnter ? "\(text)\r" : text
+                if let data = full.data(using: .utf8) {
+                    try tmux.sendRawPTYInput(data, toSession: sessionName)
+                    inbox.recordUserInput(sessionName: sessionName)
+                }
+            },
+            killSessionAuthorized: { sessionName, sessionToken in
+                if safeguards.config.crossSpaceGuard {
+                    let sessions = (try? tmux.listSessions()) ?? []
+                    if let incident = CrossSpaceGuard.validate(
+                        token: sessionToken,
+                        targetSession: sessionName,
+                        actionDescription: "sessions/kill",
+                        payload: "kill-session \(sessionName)",
+                        registry: tokenRegistry,
+                        sessions: sessions
+                    ) {
+                        safeguards.recordIncident(incident)
+                        throw CrossSpaceGuard.ViolationError.blocked(incident)
+                    }
+                }
+                try tmux.killSession(name: sessionName)
+                tokenRegistry.removeSession(sessionName)
+                inbox.removeSession(sessionName: sessionName)
+                ws.broadcast(.sessionRemoved(sessionName))
+            },
+            demoCrossSpace: { req in
+                try DemoTriageController.runCrossSpaceDemo(
+                    request: req,
+                    hookPort: hookPort,
+                    tokenRegistry: tokenRegistry,
+                    logger: logger
+                )
+            },
+            demoSecretLeak: { req in
+                try DemoTriageController.runSecretLeakDemo(
+                    request: req,
+                    addonStore: addons,
+                    safeguardStore: safeguards,
+                    logger: logger
+                )
+            },
+            demoClipboardHijack: { req in
+                DemoTriageController.runClipboardHijackDemo(
+                    request: req,
+                    injectPTY: { sessionName, data in
+                        ws.injectPTYOutput(sessionName: sessionName, data: data)
+                    },
+                    logger: logger
+                )
             }
         )
     }
@@ -308,6 +469,18 @@ public final class HostController: ObservableObject {
 
         addonStore.onAddonRemoved = { [weak self] addonId in
             self?.wsServer.broadcast(.addonRemoved(addonId: addonId))
+        }
+
+        safeguardStore.onConfigUpdated = { [weak self] config in
+            self?.wsServer.broadcast(.safeguardsUpdated(config))
+        }
+
+        safeguardStore.onIncidentRecorded = { [weak self] incident in
+            self?.wsServer.broadcast(.safeguardIncident(incident))
+        }
+
+        safeguardStore.onIncidentsCleared = { [weak self] in
+            self?.wsServer.broadcast(.safeguardIncidents([]))
         }
         wsServer.onStateChange = { [weak self] running, count, error in
             Task { @MainActor in

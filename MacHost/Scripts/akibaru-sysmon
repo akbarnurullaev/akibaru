@@ -1,0 +1,327 @@
+#!/usr/bin/env python3
+"""akibaru-sysmon — Zero-rebuild live Mac System Monitor widget for Akibaru Mini-Loom.
+
+Samples macOS CPU %, RAM, Disk, Battery/AC, and Thermal state and pushes a native
+Mini-Loom widget (with Swift Charts) to AkibaruHost's loopback API at 127.0.0.1:9848.
+
+Usage:
+  akibaru-sysmon --once             # Sample once and push immediately
+  akibaru-sysmon                    # Run every 15s (only pushes while an iPhone is connected)
+  akibaru-sysmon --interval 15      # Custom refresh interval in seconds
+"""
+
+from collections import deque
+import argparse
+import datetime
+import json
+import os
+import re
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+
+ADDON_ID = "mac-system-monitor"
+
+
+def base_url() -> str:
+    port = os.environ.get("AKIBARU_HOOK_PORT", "9848")
+    return f"http://127.0.0.1:{port}"
+
+
+def http_json(method: str, path: str, payload=None, timeout: float = 5.0):
+    url = f"{base_url()}{path}"
+    data = None
+    headers = {"Accept": "application/json"}
+    if payload is not None:
+        data = json.dumps(payload).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        raw = resp.read().decode("utf-8")
+        return json.loads(raw) if raw.strip() else {}
+
+
+def run_cmd(cmd) -> str:
+    try:
+        out = subprocess.check_output(cmd, stderr=subprocess.DEVNULL, text=True, timeout=4)
+        return out
+    except Exception:
+        return ""
+
+
+def sample_cpu_percent() -> float:
+    out = run_cmd(["top", "-l", "1", "-n", "0"])
+    m = re.search(r"CPU usage:\s*([\d.]+)%\s*user,\s*([\d.]+)%\s*sys,\s*([\d.]+)%\s*idle", out)
+    if m:
+        idle = float(m.group(3))
+        return round(max(0.0, min(100.0, 100.0 - idle)), 1)
+    return 0.0
+
+
+def sample_memory_gb():
+    total_bytes = int(run_cmd(["sysctl", "-n", "hw.memsize"]).strip() or "0")
+    total_gb = total_bytes / (1024 ** 3) if total_bytes else 16.0
+
+    vm = run_cmd(["vm_stat"])
+    page_match = re.search(r"page size of (\d+) bytes", vm)
+    page_size = int(page_match.group(1)) if page_match else 16384
+
+    def pages(label: str) -> int:
+        m = re.search(rf"{re.escape(label)}:\s+(\d+)\.", vm)
+        return int(m.group(1)) if m else 0
+
+    used_pages = (
+        pages("Pages active")
+        + pages("Pages wired down")
+        + pages("Pages occupied by compressor")
+    )
+    used_gb = (used_pages * page_size) / (1024 ** 3)
+    return round(min(used_gb, total_gb), 1), round(total_gb, 1)
+
+
+def sample_disk_gb():
+    usage = shutil.disk_usage("/")
+    total_gb = usage.total / (1024 ** 3)
+    free_gb = usage.free / (1024 ** 3)
+    used_gb = (usage.total - usage.free) / (1024 ** 3)
+    return round(used_gb, 1), round(free_gb, 1), round(total_gb, 1)
+
+
+def sample_battery():
+    out = run_cmd(["pmset", "-g", "batt"])
+    pct_match = re.search(r"(\d+)%", out)
+    if not pct_match:
+        return "AC Power", "green"
+    pct = int(pct_match.group(1))
+    lower = out.lower()
+    if "charging" in lower and "discharging" not in lower:
+        state = f"{pct}% · Charging"
+        color = "green"
+    elif "charged" in lower or "ac power" in lower:
+        state = f"{pct}% · AC"
+        color = "green" if pct >= 50 else "orange"
+    else:
+        state = f"{pct}% · Battery"
+        color = "green" if pct >= 40 else ("orange" if pct >= 20 else "red")
+    return state, color
+
+
+def sample_thermal():
+    out = run_cmd(["pmset", "-g", "therm"])
+    m = re.search(r"CPU_Speed_Limit\s*=\s*(\d+)", out)
+    if m:
+        limit = int(m.group(1))
+        if limit >= 95:
+            return "Nominal", "green"
+        if limit >= 70:
+            return f"Warm ({limit}%)", "orange"
+        return f"Throttled ({limit}%)", "red"
+    return "Nominal", "green"
+
+
+def build_widget_payload(cpu_history, keep_awake: bool):
+    cpu_now = cpu_history[-1][1] if cpu_history else 0.0
+    ram_used, ram_total = sample_memory_gb()
+    disk_used, disk_free, disk_total = sample_disk_gb()
+    batt_label, batt_color = sample_battery()
+    therm_label, therm_color = sample_thermal()
+
+    cpu_color = "green" if cpu_now < 50 else ("orange" if cpu_now < 80 else "red")
+    ram_ratio = (ram_used / ram_total) if ram_total > 0 else 0.0
+    ram_color = "blue" if ram_ratio < 0.75 else ("orange" if ram_ratio < 0.9 else "red")
+    disk_color = "purple" if disk_free > 30 else ("orange" if disk_free > 15 else "red")
+
+    points = [
+        {"id": f"pt-{idx}", "label": label, "value": val}
+        for idx, (label, val) in enumerate(cpu_history)
+    ]
+
+    host_name = socket.gethostname().removesuffix(".local")
+    updated_str = datetime.datetime.now().strftime("%H:%M:%S")
+
+    return {
+        "id": ADDON_ID,
+        "title": "Mac System Monitor",
+        "subtitle": f"{host_name} · {updated_str}",
+        "icon": "cpu",
+        "spaceName": "System",
+        "root": {
+            "type": "vstack",
+            "spacing": 10,
+            "children": [
+                {
+                    "type": "hstack",
+                    "spacing": 8,
+                    "children": [
+                        {
+                            "type": "text",
+                            "value": f"{cpu_now:.1f}% CPU",
+                            "style": "metric",
+                            "color": cpu_color,
+                        },
+                        {"type": "spacer"},
+                        {"type": "badge", "label": batt_label, "color": batt_color},
+                        {"type": "badge", "label": therm_label, "color": therm_color},
+                    ],
+                },
+                {
+                    "type": "chart",
+                    "title": "CPU Load (%)",
+                    "kind": "area",
+                    "points": points,
+                    "color": cpu_color,
+                },
+                {
+                    "type": "progress",
+                    "label": f"Memory · {ram_used:.1f} / {ram_total:.0f} GB",
+                    "value": ram_used,
+                    "total": ram_total,
+                    "color": ram_color,
+                },
+                {
+                    "type": "progress",
+                    "label": f"Disk · {disk_free:.0f} GB free",
+                    "value": disk_used,
+                    "total": disk_total,
+                    "color": disk_color,
+                },
+                {
+                    "type": "toggle",
+                    "id": "keep-awake",
+                    "label": "Keep Mac Awake",
+                    "isOn": keep_awake,
+                    "action": {
+                        "type": "callback",
+                        "event": "toggle_keep_awake",
+                        "payload": {"source": "sysmon"},
+                    },
+                },
+                {
+                    "type": "hstack",
+                    "spacing": 8,
+                    "children": [
+                        {
+                            "type": "button",
+                            "id": "refresh-now",
+                            "label": "Refresh",
+                            "icon": "arrow.clockwise",
+                            "style": "secondary",
+                            "action": {
+                                "type": "callback",
+                                "event": "refresh",
+                                "payload": {"source": "sysmon"},
+                            },
+                        }
+                    ],
+                },
+            ],
+        },
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Live Mac System Monitor Mini-Loom widget for Akibaru")
+    parser.add_argument("--interval", type=int, default=15, help="Refresh interval in seconds (default: 15)")
+    parser.add_argument("--once", action="store_true", help="Sample once and push immediately")
+    parser.add_argument("--always", action="store_true", help="Push even when no iPhone is connected")
+    args = parser.parse_args()
+
+    cpu_history = deque(maxlen=10)
+    keep_awake = False
+    caffeinate_proc = None
+    last_event_ts = None
+
+    def set_keep_awake(enabled: bool):
+        nonlocal keep_awake, caffeinate_proc
+        keep_awake = enabled
+        if enabled and caffeinate_proc is None:
+            try:
+                caffeinate_proc = subprocess.Popen(["caffeinate", "-i"])
+            except Exception:
+                caffeinate_proc = None
+        elif not enabled and caffeinate_proc is not None:
+            caffeinate_proc.terminate()
+            caffeinate_proc = None
+
+    def cleanup(_sig=None, _frame=None):
+        set_keep_awake(False)
+        sys.exit(0)
+
+    signal.signal(signal.SIGINT, cleanup)
+    signal.signal(signal.SIGTERM, cleanup)
+
+    def push_sample():
+        now_label = datetime.datetime.now().strftime("%H:%M")
+        cpu = sample_cpu_percent()
+        cpu_history.append((now_label, cpu))
+        payload = build_widget_payload(list(cpu_history), keep_awake)
+        return http_json("POST", "/api/addons", payload)
+
+    # Initial push
+    try:
+        res = push_sample()
+        print(f"Pushed {res.get('id', ADDON_ID)} v{res.get('version', '?')} to {base_url()}")
+    except Exception as e:
+        print(f"Error pushing widget to {base_url()}: {e}", file=sys.stderr)
+        sys.exit(1)
+
+    if args.once:
+        return
+
+    # Record latest existing event timestamp so we don't replay old button taps
+    try:
+        events = http_json("GET", f"/api/addons/events?addonId={urllib.parse.quote(ADDON_ID)}&limit=1")
+        if events:
+            last_event_ts = events[-1].get("timestamp")
+    except Exception:
+        pass
+
+    print(f"Watching every {args.interval}s (only pushing while an iPhone is connected). Ctrl-C to stop.")
+    last_push = time.monotonic()
+
+    while True:
+        time.sleep(2)
+        force_refresh = False
+
+        # Check for iPhone button/toggle callbacks every 2s
+        try:
+            events = http_json("GET", f"/api/addons/events?addonId={urllib.parse.quote(ADDON_ID)}&limit=5")
+            for ev in events:
+                ts = ev.get("timestamp")
+                if last_event_ts is not None and ts <= last_event_ts:
+                    continue
+                last_event_ts = ts
+                ev_name = ev.get("event")
+                if ev_name == "refresh":
+                    force_refresh = True
+                elif ev_name == "toggle_keep_awake" and isinstance(ev.get("toggleValue"), bool):
+                    set_keep_awake(ev["toggleValue"])
+                    force_refresh = True
+        except Exception:
+            pass
+
+        elapsed = time.monotonic() - last_push
+        if not force_refresh and elapsed < args.interval:
+            continue
+
+        try:
+            if not args.always and not force_refresh:
+                health = http_json("GET", "/health")
+                if health.get("connectedClients", 0) <= 0:
+                    last_push = time.monotonic()
+                    continue
+            push_sample()
+            last_push = time.monotonic()
+        except Exception:
+            last_push = time.monotonic()
+
+
+if __name__ == "__main__":
+    main()

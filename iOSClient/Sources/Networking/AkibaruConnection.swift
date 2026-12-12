@@ -50,6 +50,8 @@ final class AkibaruConnection: ObservableObject {
     @Published private(set) var sessions: [TmuxSession] = []
     @Published private(set) var inboxEvents: [InboxEvent] = []
     @Published private(set) var addons: [LoomAddon] = []
+    @Published var safeguards: SafeguardConfig = .allOn
+    @Published var safeguardIncidents: [SafeguardIncident] = []
     @Published private(set) var capturedPaneContent: [String: String] = [:]
     @Published private(set) var isCapturingPane: Bool = false
     @Published var activeSessionName: String?
@@ -155,6 +157,8 @@ final class AkibaruConnection: ObservableObject {
         sessions = []
         inboxEvents = []
         addons = []
+        safeguards = .allOn
+        safeguardIncidents = []
         capturedPaneContent = [:]
         screenTargets = []
         activeSessionName = nil
@@ -407,6 +411,31 @@ final class AkibaruConnection: ObservableObject {
         send(.removeAddon(addonId: addonId))
     }
 
+    // MARK: - Akibaru Shield Safeguards
+
+    func setSafeguards(_ config: SafeguardConfig) {
+        safeguards = config
+        logger.info(.network, "Updating safeguards: clickjacking=\(config.loomClickjackingGuard)")
+        send(.setSafeguards(config))
+    }
+
+    func clearSafeguardIncidents() {
+        safeguardIncidents = []
+        logger.info(.network, "Clearing safeguard incidents")
+        send(.clearSafeguardIncidents)
+    }
+
+    func reportSafeguardIncident(_ incident: SafeguardIncident) {
+        safeguardIncidents.removeAll { $0.id == incident.id }
+        safeguardIncidents.insert(incident, at: 0)
+        if safeguardIncidents.count > 50 {
+            safeguardIncidents = Array(safeguardIncidents.prefix(50))
+        }
+        Haptics.notification(.warning)
+        logger.warning(.network, "iOS Shield blocked '\(incident.title)' (rule=\(incident.ruleId))")
+        send(.reportSafeguardIncident(incident))
+    }
+
     // MARK: - Terminal 2.0: Capture Pane (Reader / Copy)
 
     func capturePane(sessionName: String, lines: Int = 2000) {
@@ -516,10 +545,13 @@ final class AkibaruConnection: ObservableObject {
 
     private func handleServerMessage(_ message: ServerMessage) {
         switch message {
-        case .authOK(let hostName, let version):
+        case .authOK(let hostName, let version, let initialSafeguards):
             reconnectAttempt = 0
             lastErrorMessage = nil
             state = .connected(hostName: hostName, version: version)
+            if let initialSafeguards {
+                safeguards = initialSafeguards
+            }
             logger.info(.network, "Authenticated with \(hostName) (protocol v\(version))")
             send(.listSessions)
             send(.listAddons)
@@ -675,6 +707,23 @@ final class AkibaruConnection: ObservableObject {
             isCapturingPane = false
             capturedPaneContent[sessionName] = content
             logger.info(.pty, "Captured pane for '\(sessionName)' (\(content.count) chars)")
+
+        case .safeguardsUpdated(let config):
+            safeguards = config
+            logger.info(.network, "Safeguards updated: clickjacking=\(config.loomClickjackingGuard)")
+
+        case .safeguardIncident(let incident):
+            safeguardIncidents.removeAll { $0.id == incident.id }
+            safeguardIncidents.insert(incident, at: 0)
+            if safeguardIncidents.count > 50 {
+                safeguardIncidents = Array(safeguardIncidents.prefix(50))
+            }
+            Haptics.notification(.warning)
+            logger.warning(.network, "Safeguard blocked '\(incident.title)' (rule=\(incident.ruleId))")
+
+        case .safeguardIncidents(let list):
+            safeguardIncidents = list.sorted { $0.timestamp > $1.timestamp }
+            logger.debug(.network, "Synced \(list.count) safeguard incidents")
         }
     }
 

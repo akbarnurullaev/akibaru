@@ -14,6 +14,7 @@ struct SessionInboxView: View {
 
     @State private var viewMode: ViewMode = .list
     @State private var showingNewSession = false
+    @State private var showingShieldSheet = false
     @State private var newSessionDirectory: String = ""
     @State private var showingUnpairConfirm = false
     @State private var collapsedSpaceIDs: Set<String> = []
@@ -53,6 +54,12 @@ struct SessionInboxView: View {
                     connectionStatusMenu
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
+                    ShieldTogglePill(
+                        safeguards: connection.safeguards,
+                        incidentCount: connection.safeguardIncidents.count
+                    ) {
+                        showingShieldSheet = true
+                    }
                     Button {
                         onShowDebugLogs()
                     } label: {
@@ -76,6 +83,9 @@ struct SessionInboxView: View {
                         workingDirectory: workingDirectory
                     )
                 }
+            }
+            .sheet(isPresented: $showingShieldSheet) {
+                ShieldControlSheet(connection: connection)
             }
             .navigationDestination(item: $connection.activeSessionName) { sessionName in
                 TerminalScreen(
@@ -243,11 +253,17 @@ struct SessionInboxView: View {
 
     @ViewBuilder
     private var widgetsSection: some View {
-        if !connection.addons.isEmpty {
+        if !connection.safeguardIncidents.isEmpty || !connection.addons.isEmpty {
             Section("Widgets") {
+                ForEach(connection.safeguardIncidents) { incident in
+                    ShieldIncidentCard(incident: incident)
+                        .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
+                }
+
                 ForEach(connection.addons) { addon in
                     LoomAddonCard(
                         addon: addon,
+                        clickjackingGuardEnabled: connection.safeguards.loomClickjackingGuard,
                         onAction: { actionId, action, toggleValue in
                             connection.triggerAddonAction(
                                 addonId: addon.id,
@@ -276,6 +292,7 @@ struct SessionInboxView: View {
             SessionListRow(session: session)
         }
         .tint(.primary)
+        .accessibilityIdentifier("session-row-\(session.name)")
         .swipeActions(edge: .trailing, allowsFullSwipe: true) {
             Button(role: .destructive) {
                 Haptics.notification(.warning)

@@ -56,6 +56,14 @@ struct TerminalScreen: View {
         connection.sessions.first { $0.name == currentSessionName }
     }
 
+    private var latestClipboardIncident: SafeguardIncident? {
+        guard let latest = connection.safeguardIncidents.first,
+              latest.ruleId == "clipboard_osc52_hijack" else {
+            return nil
+        }
+        return latest
+    }
+
     var body: some View {
         ZStack(alignment: .topTrailing) {
             AkibaruTheme.terminalBackgroundColor
@@ -64,6 +72,10 @@ struct TerminalScreen: View {
             VStack(spacing: 0) {
                 if !connection.state.isConnected {
                     reconnectBanner
+                }
+
+                if let incident = latestClipboardIncident {
+                    terminalShieldBanner(incident)
                 }
 
                 TerminalViewWrapper(
@@ -222,6 +234,67 @@ struct TerminalScreen: View {
         ) { result in
             handleImportedFile(result)
         }
+    }
+
+    // MARK: - Shield Alert Banner
+
+    private func terminalShieldBanner(_ incident: SafeguardIncident) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Image(systemName: "doc.on.clipboard.fill")
+                    .font(.subheadline.weight(.bold))
+                    .foregroundStyle(.red)
+
+                Text("🛡️ \(incident.title)")
+                    .font(.subheadline.weight(.bold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+
+                Spacer(minLength: 4)
+
+                Text("CLIPBOARD PROTECTED")
+                    .font(.system(size: 9, weight: .bold, design: .rounded))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Color.red, in: Capsule())
+            }
+
+            HStack(spacing: 6) {
+                Text("Blocked OSC 52 payload:")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(Color.red.opacity(0.95))
+                Text(incident.attemptedPayload)
+                    .font(.system(.caption2, design: .monospaced))
+                    .foregroundStyle(.white.opacity(0.92))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.black.opacity(0.35), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .stroke(Color.red.opacity(0.7), style: StrokeStyle(lineWidth: 1, dash: [5, 3]))
+            )
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .background(
+            LinearGradient(
+                colors: [Color.red.opacity(0.32), Color.orange.opacity(0.18)],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+        )
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(Color.red.opacity(0.55))
+                .frame(height: 1)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("terminal-shield-banner")
     }
 
     // MARK: - Hybrid Multi-line Composer Dispatch

@@ -34,6 +34,10 @@ struct KeychainStore: Sendable {
         return try JSONDecoder().decode(type, from: data)
     }
 
+    private func fallbackKey(for key: String) -> String {
+        "\(service).\(key)"
+    }
+
     func saveData(_ data: Data, forKey key: String) throws {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
@@ -52,9 +56,16 @@ struct KeychainStore: Sendable {
             newItem[kSecValueData as String] = data
             newItem[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
             let addStatus = SecItemAdd(newItem as CFDictionary, nil)
+            if addStatus == errSecMissingEntitlement {
+                UserDefaults.standard.set(data, forKey: fallbackKey(for: key))
+                return
+            }
             guard addStatus == errSecSuccess else {
                 throw KeychainError.unhandledError(status: addStatus)
             }
+        } else if status == errSecMissingEntitlement {
+            UserDefaults.standard.set(data, forKey: fallbackKey(for: key))
+            return
         } else if status != errSecSuccess {
             throw KeychainError.unhandledError(status: status)
         }
@@ -72,7 +83,10 @@ struct KeychainStore: Sendable {
         var item: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &item)
         if status == errSecItemNotFound {
-            return nil
+            return UserDefaults.standard.data(forKey: fallbackKey(for: key))
+        }
+        if status == errSecMissingEntitlement {
+            return UserDefaults.standard.data(forKey: fallbackKey(for: key))
         }
         guard status == errSecSuccess else {
             throw KeychainError.unhandledError(status: status)
@@ -81,13 +95,14 @@ struct KeychainStore: Sendable {
     }
 
     func delete(forKey key: String) throws {
+        UserDefaults.standard.removeObject(forKey: fallbackKey(for: key))
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: key
         ]
         let status = SecItemDelete(query as CFDictionary)
-        if status != errSecSuccess && status != errSecItemNotFound {
+        if status != errSecSuccess && status != errSecItemNotFound && status != errSecMissingEntitlement {
             throw KeychainError.unhandledError(status: status)
         }
     }

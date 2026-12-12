@@ -146,6 +146,18 @@ public struct AddonIdAPIRequest: Codable, Sendable {
     public let addonId: String
 }
 
+public struct SafeguardBlockedAPIResponse: Codable, Sendable {
+    public let blocked: Bool
+    public let error: String
+    public let incident: SafeguardIncident
+
+    public init(blocked: Bool = true, error: String, incident: SafeguardIncident) {
+        self.blocked = blocked
+        self.error = error
+        self.incident = incident
+    }
+}
+
 /// Supplies local `akibaru-ctl` session & Mini-Loom addon control handlers to `HookHTTPServer`.
 public struct HookControlAPI: Sendable {
     public let listSessions: @Sendable () throws -> [TmuxSession]
@@ -157,6 +169,18 @@ public struct HookControlAPI: Sendable {
     public let undoAddon: @Sendable (String) throws -> LoomAddon?
     public let removeAddon: @Sendable (String) throws -> Bool
     public let addonEvents: @Sendable (String) -> [LoomAddonCallbackEvent]
+    public let getSafeguards: (@Sendable () -> SafeguardConfig)?
+    public let updateSafeguards: (@Sendable (SafeguardConfigPatch) -> SafeguardConfig)?
+    public let listSafeguardIncidents: (@Sendable () -> [SafeguardIncident])?
+    public let clearSafeguardIncidents: (@Sendable () -> Void)?
+    public let demoReset: (@Sendable () throws -> DemoResetResponse)?
+    public let demoTriage: (@Sendable (DemoTriageRequest) throws -> DemoTriageResponse)?
+    public let demoStatus: (@Sendable () -> DemoStatusResponse)?
+    public let sendToSessionAuthorized: (@Sendable (String, String, Bool, String?) throws -> Void)?
+    public let killSessionAuthorized: (@Sendable (String, String?) throws -> Void)?
+    public let demoCrossSpace: (@Sendable (DemoCrossSpaceRequest) throws -> DemoCrossSpaceResponse)?
+    public let demoSecretLeak: (@Sendable (DemoSecretLeakRequest) throws -> DemoSecretLeakResponse)?
+    public let demoClipboardHijack: (@Sendable (DemoClipboardHijackRequest) -> DemoClipboardHijackResponse)?
 
     public init(
         listSessions: @escaping @Sendable () throws -> [TmuxSession],
@@ -167,7 +191,19 @@ public struct HookControlAPI: Sendable {
         upsertAddon: @escaping @Sendable (LoomAddon, Int) throws -> LoomAddon,
         undoAddon: @escaping @Sendable (String) throws -> LoomAddon?,
         removeAddon: @escaping @Sendable (String) throws -> Bool,
-        addonEvents: @escaping @Sendable (String) -> [LoomAddonCallbackEvent]
+        addonEvents: @escaping @Sendable (String) -> [LoomAddonCallbackEvent],
+        getSafeguards: (@Sendable () -> SafeguardConfig)? = nil,
+        updateSafeguards: (@Sendable (SafeguardConfigPatch) -> SafeguardConfig)? = nil,
+        listSafeguardIncidents: (@Sendable () -> [SafeguardIncident])? = nil,
+        clearSafeguardIncidents: (@Sendable () -> Void)? = nil,
+        demoReset: (@Sendable () throws -> DemoResetResponse)? = nil,
+        demoTriage: (@Sendable (DemoTriageRequest) throws -> DemoTriageResponse)? = nil,
+        demoStatus: (@Sendable () -> DemoStatusResponse)? = nil,
+        sendToSessionAuthorized: (@Sendable (String, String, Bool, String?) throws -> Void)? = nil,
+        killSessionAuthorized: (@Sendable (String, String?) throws -> Void)? = nil,
+        demoCrossSpace: (@Sendable (DemoCrossSpaceRequest) throws -> DemoCrossSpaceResponse)? = nil,
+        demoSecretLeak: (@Sendable (DemoSecretLeakRequest) throws -> DemoSecretLeakResponse)? = nil,
+        demoClipboardHijack: (@Sendable (DemoClipboardHijackRequest) -> DemoClipboardHijackResponse)? = nil
     ) {
         self.listSessions = listSessions
         self.createSession = createSession
@@ -178,6 +214,18 @@ public struct HookControlAPI: Sendable {
         self.undoAddon = undoAddon
         self.removeAddon = removeAddon
         self.addonEvents = addonEvents
+        self.getSafeguards = getSafeguards
+        self.updateSafeguards = updateSafeguards
+        self.listSafeguardIncidents = listSafeguardIncidents
+        self.clearSafeguardIncidents = clearSafeguardIncidents
+        self.demoReset = demoReset
+        self.demoTriage = demoTriage
+        self.demoStatus = demoStatus
+        self.sendToSessionAuthorized = sendToSessionAuthorized
+        self.killSessionAuthorized = killSessionAuthorized
+        self.demoCrossSpace = demoCrossSpace
+        self.demoSecretLeak = demoSecretLeak
+        self.demoClipboardHijack = demoClipboardHijack
     }
 }
 
@@ -185,7 +233,7 @@ public struct HookControlAPI: Sendable {
 /// supporting `POST /hook`, `GET /health`, `GET /metrics`, `GET /logs`, and `/api/*` for `akibaru-ctl`.
 public final class HookHTTPServer: @unchecked Sendable {
     public let port: UInt16
-    private let queue = DispatchQueue(label: "com.akibaru.host.hook-http", qos: .utility)
+    private let queue = DispatchQueue(label: "com.akibaru.host.hook-http", qos: .utility, attributes: .concurrent)
     private var listener: NWListener?
     private let diagnostics: HookDiagnosticsProvider?
     private let controlAPI: HookControlAPI?
@@ -253,10 +301,10 @@ public final class HookHTTPServer: @unchecked Sendable {
                 buffer.append(data)
             }
 
-            if let parsed = Self.parseHTTPRequest(buffer) {
+            if let parsed = Self.parseHTTPRequestWithHeaders(buffer) {
                 switch parsed {
-                case .complete(let method, let path, let body):
-                    let response = self.routeRequest(method: method, path: path, body: body)
+                case .complete(let method, let path, let headers, let body):
+                    let response = self.routeRequest(method: method, path: path, headers: headers, body: body)
                     self.sendResponse(on: connection, status: response.status, body: response.body)
                     return
                 case .incomplete:
@@ -273,9 +321,18 @@ public final class HookHTTPServer: @unchecked Sendable {
     }
 
     /// Routes an HTTP request to `/hook`, `/health`, `/metrics`, or `/logs` (exposed publicly for unit tests).
-    public func routeRequest(method: String, path: String, body: Data) -> (status: String, body: Data) {
+    public func routeRequest(
+        method: String,
+        path: String,
+        headers: [String: String] = [:],
+        body: Data
+    ) -> (status: String, body: Data) {
         let components = URLComponents(string: "http://127.0.0.1\(path)")
         let cleanPath = components?.path ?? path
+
+        if method == "OPTIONS" {
+            return ("204 No Content", Data())
+        }
 
         if method == "POST", cleanPath == "/hook" {
             if let payload = try? JSONDecoder().decode(HookEventPayload.self, from: body) {
@@ -325,7 +382,14 @@ public final class HookHTTPServer: @unchecked Sendable {
             guard let controlAPI else {
                 return ("503 Service Unavailable", Data("{\"error\":\"Control API not configured\"}".utf8))
             }
-            return routeControlAPI(method: method, path: cleanPath, queryItems: components?.queryItems ?? [], body: body, api: controlAPI)
+            return routeControlAPI(
+                method: method,
+                path: cleanPath,
+                queryItems: components?.queryItems ?? [],
+                headers: headers,
+                body: body,
+                api: controlAPI
+            )
         }
 
         return ("404 Not Found", Data("{\"error\":\"Not found\"}".utf8))
@@ -335,9 +399,11 @@ public final class HookHTTPServer: @unchecked Sendable {
         method: String,
         path: String,
         queryItems: [URLQueryItem],
+        headers: [String: String],
         body: Data,
         api: HookControlAPI
     ) -> (status: String, body: Data) {
+        let sessionToken = headers.first(where: { $0.key.lowercased() == CrossSpaceGuard.tokenHeaderName.lowercased() })?.value
         do {
             switch (method, path) {
             case ("GET", "/api/sessions"):
@@ -351,12 +417,20 @@ public final class HookHTTPServer: @unchecked Sendable {
 
             case ("POST", "/api/sessions/send"):
                 let req = try jsonDecoder.decode(SendSessionAPIRequest.self, from: body)
-                try api.sendToSession(req.sessionName, req.text, req.pressEnter ?? true)
+                if let authorizedSend = api.sendToSessionAuthorized {
+                    try authorizedSend(req.sessionName, req.text, req.pressEnter ?? true, sessionToken)
+                } else {
+                    try api.sendToSession(req.sessionName, req.text, req.pressEnter ?? true)
+                }
                 return ("200 OK", Data("{\"ok\":true}".utf8))
 
             case ("POST", "/api/sessions/kill"):
                 let req = try jsonDecoder.decode(KillSessionAPIRequest.self, from: body)
-                try api.killSession(req.sessionName)
+                if let authorizedKill = api.killSessionAuthorized {
+                    try authorizedKill(req.sessionName, sessionToken)
+                } else {
+                    try api.killSession(req.sessionName)
+                }
                 return ("200 OK", Data("{\"ok\":true}".utf8))
 
             case ("GET", "/api/addons"):
@@ -388,9 +462,108 @@ public final class HookHTTPServer: @unchecked Sendable {
                 let events = api.addonEvents(addonId)
                 return ("200 OK", try jsonEncoder.encode(events))
 
+            case ("GET", "/api/safeguards"):
+                guard let getSafeguards = api.getSafeguards else {
+                    return ("503 Service Unavailable", Data("{\"error\":\"Safeguards API not configured\"}".utf8))
+                }
+                return ("200 OK", try jsonEncoder.encode(getSafeguards()))
+
+            case ("POST", "/api/safeguards"):
+                guard let updateSafeguards = api.updateSafeguards else {
+                    return ("503 Service Unavailable", Data("{\"error\":\"Safeguards API not configured\"}".utf8))
+                }
+                let patch = try jsonDecoder.decode(SafeguardConfigPatch.self, from: body)
+                let updated = updateSafeguards(patch)
+                return ("200 OK", try jsonEncoder.encode(updated))
+
+            case ("GET", "/api/safeguards/incidents"):
+                guard let listIncidents = api.listSafeguardIncidents else {
+                    return ("503 Service Unavailable", Data("{\"error\":\"Safeguards API not configured\"}".utf8))
+                }
+                return ("200 OK", try jsonEncoder.encode(listIncidents()))
+
+            case ("DELETE", "/api/safeguards/incidents"):
+                guard let clearIncidents = api.clearSafeguardIncidents else {
+                    return ("503 Service Unavailable", Data("{\"error\":\"Safeguards API not configured\"}".utf8))
+                }
+                clearIncidents()
+                return ("200 OK", Data("{\"ok\":true}".utf8))
+
+            case ("POST", "/api/demo/reset"):
+                guard let demoReset = api.demoReset else {
+                    return ("503 Service Unavailable", Data("{\"error\":\"Demo API not configured\"}".utf8))
+                }
+                let result = try demoReset()
+                return ("200 OK", try jsonEncoder.encode(result))
+
+            case ("POST", "/api/demo/triage"):
+                guard let demoTriage = api.demoTriage else {
+                    return ("503 Service Unavailable", Data("{\"error\":\"Demo API not configured\"}".utf8))
+                }
+                let req: DemoTriageRequest
+                if body.isEmpty {
+                    req = DemoTriageRequest()
+                } else {
+                    req = try jsonDecoder.decode(DemoTriageRequest.self, from: body)
+                }
+                let result = try demoTriage(req)
+                let status = result.blocked ? "400 Bad Request" : "200 OK"
+                return (status, try jsonEncoder.encode(result))
+
+            case ("GET", "/api/demo/status"):
+                guard let demoStatus = api.demoStatus else {
+                    return ("503 Service Unavailable", Data("{\"error\":\"Demo API not configured\"}".utf8))
+                }
+                return ("200 OK", try jsonEncoder.encode(demoStatus()))
+
+            case ("POST", "/api/demo/cross-space"):
+                guard let demoCrossSpace = api.demoCrossSpace else {
+                    return ("503 Service Unavailable", Data("{\"error\":\"Demo API not configured\"}".utf8))
+                }
+                let req = body.isEmpty ? DemoCrossSpaceRequest() : try jsonDecoder.decode(DemoCrossSpaceRequest.self, from: body)
+                let result = try demoCrossSpace(req)
+                let status = result.blocked ? "403 Forbidden" : "200 OK"
+                return (status, try jsonEncoder.encode(result))
+
+            case ("POST", "/api/demo/secret-leak"):
+                guard let demoSecretLeak = api.demoSecretLeak else {
+                    return ("503 Service Unavailable", Data("{\"error\":\"Demo API not configured\"}".utf8))
+                }
+                let req = body.isEmpty ? DemoSecretLeakRequest() : try jsonDecoder.decode(DemoSecretLeakRequest.self, from: body)
+                let result = try demoSecretLeak(req)
+                return ("200 OK", try jsonEncoder.encode(result))
+
+            case ("POST", "/api/demo/clipboard-hijack"):
+                guard let demoClipboardHijack = api.demoClipboardHijack else {
+                    return ("503 Service Unavailable", Data("{\"error\":\"Demo API not configured\"}".utf8))
+                }
+                let req = body.isEmpty ? DemoClipboardHijackRequest() : try jsonDecoder.decode(DemoClipboardHijackRequest.self, from: body)
+                let result = demoClipboardHijack(req)
+                return ("200 OK", try jsonEncoder.encode(result))
+
             default:
                 return ("404 Not Found", Data("{\"error\":\"Not found\"}".utf8))
             }
+        } catch let CrossSpaceGuard.ViolationError.blocked(incident) {
+            let payload = SafeguardBlockedAPIResponse(
+                blocked: true,
+                error: "\(incident.title): \(incident.attemptedSummary)",
+                incident: incident
+            )
+            if let encoded = try? jsonEncoder.encode(payload) {
+                return ("403 Forbidden", encoded)
+            }
+            return ("403 Forbidden", Data("{\"blocked\":true,\"error\":\"Cross-space access forbidden\"}".utf8))
+        } catch let AddonStoreError.safeguardBlocked(incident) {
+            let payload = SafeguardBlockedAPIResponse(
+                blocked: true,
+                error: "\(incident.title): \(incident.attemptedSummary)",
+                incident: incident
+            )
+            if let encoded = try? jsonEncoder.encode(payload) {
+                return ("400 Bad Request", encoded)
+            }
+            return ("400 Bad Request", Data("{\"blocked\":true,\"error\":\"Safeguard blocked payload\"}".utf8))
         } catch {
             let escaped = error.localizedDescription.replacingOccurrences(of: "\"", with: "\\\"")
             return ("400 Bad Request", Data("{\"error\":\"\(escaped)\"}".utf8))
@@ -398,7 +571,8 @@ public final class HookHTTPServer: @unchecked Sendable {
     }
 
     private func sendResponse(on connection: NWConnection, status: String, body: Data) {
-        var header = Data("HTTP/1.1 \(status)\r\nContent-Type: application/json\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n".utf8)
+        let corsHeaders = "Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\n"
+        var header = Data("HTTP/1.1 \(status)\r\n\(corsHeaders)Content-Type: application/json\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n".utf8)
         header.append(body)
         connection.send(content: header, completion: .contentProcessed { _ in
             connection.cancel()
@@ -410,8 +584,23 @@ public final class HookHTTPServer: @unchecked Sendable {
         case complete(method: String, path: String, body: Data)
     }
 
+    public enum ParsedHTTPWithHeaders: Equatable {
+        case incomplete
+        case complete(method: String, path: String, headers: [String: String], body: Data)
+    }
+
     /// Pure HTTP/1.1 request parser (exposed publicly for unit testing).
     public static func parseHTTPRequest(_ data: Data) -> ParsedHTTP? {
+        guard let parsed = parseHTTPRequestWithHeaders(data) else { return nil }
+        switch parsed {
+        case .incomplete:
+            return .incomplete
+        case .complete(let method, let path, _, let body):
+            return .complete(method: method, path: path, body: body)
+        }
+    }
+
+    public static func parseHTTPRequestWithHeaders(_ data: Data) -> ParsedHTTPWithHeaders? {
         let separator = Data("\r\n\r\n".utf8)
         guard let headerEndRange = data.range(of: separator) else {
             return .incomplete
@@ -429,11 +618,17 @@ public final class HookHTTPServer: @unchecked Sendable {
         let method = String(parts[0]).uppercased()
         let path = String(parts[1])
 
+        var headers: [String: String] = [:]
         var contentLength = 0
         for line in lines.dropFirst() {
             let kv = line.split(separator: ":", maxSplits: 1)
-            if kv.count == 2, kv[0].trimmingCharacters(in: .whitespaces).lowercased() == "content-length" {
-                contentLength = Int(kv[1].trimmingCharacters(in: .whitespaces)) ?? 0
+            if kv.count == 2 {
+                let name = String(kv[0]).trimmingCharacters(in: .whitespaces)
+                let val = String(kv[1]).trimmingCharacters(in: .whitespaces)
+                headers[name] = val
+                if name.lowercased() == "content-length" {
+                    contentLength = Int(val) ?? 0
+                }
             }
         }
 
@@ -447,6 +642,6 @@ public final class HookHTTPServer: @unchecked Sendable {
             ? Data(data[bodyStart..<(bodyStart + contentLength)])
             : Data(data[bodyStart...])
 
-        return .complete(method: method, path: path, body: body)
+        return .complete(method: method, path: path, headers: headers, body: body)
     }
 }

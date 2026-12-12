@@ -23,6 +23,9 @@ def http_json(method: str, path: str, payload=None):
     url = f"{base_url()}{path}"
     data = None
     headers = {"Accept": "application/json"}
+    session_token = os.environ.get("AKIBARU_SESSION_TOKEN", "").strip()
+    if session_token:
+        headers["X-Akibaru-Session-Token"] = session_token
     if payload is not None:
         data = json.dumps(payload).encode("utf-8")
         headers["Content-Type"] = "application/json"

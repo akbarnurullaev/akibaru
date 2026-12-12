@@ -80,7 +80,8 @@ public final class TmuxManager: @unchecked Sendable {
     public func createSession(
         name: String?,
         preset: AgentPreset,
-        workingDirectory: String? = nil
+        workingDirectory: String? = nil,
+        environment: [String: String] = [:]
     ) throws -> TmuxSession {
         guard let tmux = resolveTmuxPath() else {
             throw TmuxError.tmuxNotFound
@@ -99,6 +100,9 @@ public final class TmuxManager: @unchecked Sendable {
         }
 
         var args = ["new-session", "-d", "-s", resolvedName, "-c", resolvedDir]
+        for (key, value) in environment.sorted(by: { $0.key < $1.key }) {
+            args.append(contentsOf: ["-e", "\(key)=\(value)"])
+        }
         // For shell preset, let tmux launch zsh (or user login shell); for codex/agy, launch the command inside login shell so PATH resolves.
         switch preset {
         case .shell:

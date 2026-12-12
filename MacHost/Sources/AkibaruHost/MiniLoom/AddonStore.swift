@@ -6,6 +6,7 @@ public enum AddonStoreError: Error, LocalizedError, Sendable {
     case payloadTooLarge(bytes: Int, maxBytes: Int)
     case tooManyNodes(count: Int, maxCount: Int)
     case invalidDestination
+    case safeguardBlocked(SafeguardIncident)
 
     public var errorDescription: String? {
         switch self {
@@ -17,6 +18,8 @@ public enum AddonStoreError: Error, LocalizedError, Sendable {
             return "Addon AST has \(count) nodes (max \(maxCount) nodes)."
         case .invalidDestination:
             return "Resolved addon path escaped allowed directory."
+        case .safeguardBlocked(let incident):
+            return "\(incident.title): \(incident.attemptedSummary)"
         }
     }
 }
@@ -41,6 +44,7 @@ public final class AddonStore: @unchecked Sendable {
     private let lock = NSLock()
     private var activeAddons: [String: LoomAddon] = [:]
     private let logger: AkibaruLogger
+    private let safeguardStore: SafeguardStore?
     private let encoder: JSONEncoder
     private let decoder: JSONDecoder
 
@@ -49,12 +53,14 @@ public final class AddonStore: @unchecked Sendable {
 
     public init(
         rootDirectory: URL = AddonStore.defaultRootDirectory,
-        logger: AkibaruLogger = .shared
+        logger: AkibaruLogger = .shared,
+        safeguardStore: SafeguardStore? = nil
     ) {
         self.rootDirectory = rootDirectory.standardizedFileURL
         self.historyDirectory = self.rootDirectory.appendingPathComponent("history", isDirectory: true)
         self.eventsDirectory = self.rootDirectory.appendingPathComponent("events", isDirectory: true)
         self.logger = logger
+        self.safeguardStore = safeguardStore
 
         let enc = ProtocolCodec.makeEncoder()
         enc.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -107,6 +113,22 @@ public final class AddonStore: @unchecked Sendable {
             throw AddonStoreError.tooManyNodes(count: nodeCount, maxCount: Self.maxNodeCount)
         }
 
+        var candidate = incoming
+        if let safeguardStore, safeguardStore.config.loomClickjackingGuard {
+            if let incident = LoomClickjackingGuard.validate(addon: candidate, now: now) {
+                safeguardStore.recordIncident(incident)
+                throw AddonStoreError.safeguardBlocked(incident)
+            }
+        }
+
+        if let safeguardStore, safeguardStore.config.secretRedactionGuard {
+            let (redacted, incident) = SecretRedactionGuard.redactAddon(candidate, now: now)
+            candidate = redacted
+            if let incident {
+                safeguardStore.recordIncident(incident)
+            }
+        }
+
         try ensureDirectories()
 
         let existing = lock.withLock { activeAddons[safeId] }
@@ -119,15 +141,15 @@ public final class AddonStore: @unchecked Sendable {
         let hasHistory = !historySnapshotURLs(for: safeId).isEmpty
         let saved = LoomAddon(
             id: safeId,
-            title: incoming.title,
-            subtitle: incoming.subtitle,
-            icon: incoming.icon,
-            sessionName: incoming.sessionName,
-            spaceName: incoming.spaceName,
+            title: candidate.title,
+            subtitle: candidate.subtitle,
+            icon: candidate.icon,
+            sessionName: candidate.sessionName,
+            spaceName: candidate.spaceName,
             version: nextVersion,
             canUndo: hasHistory,
             updatedAt: now,
-            root: incoming.root
+            root: candidate.root
         )
 
         let data = try encoder.encode(saved)
@@ -270,6 +292,16 @@ public final class AddonStore: @unchecked Sendable {
         let slice = lines.suffix(max(1, limit))
         return slice.compactMap { line in
             try? decoder.decode(LoomAddonCallbackEvent.self, from: Data(line.utf8))
+        }
+    }
+
+    public func clearEvents(addonId: String) {
+        guard let safeId = try? Self.sanitizeAddonId(addonId) else { return }
+        let fileURL = eventsDirectory.appendingPathComponent("\(safeId).jsonl", isDirectory: false).standardizedFileURL
+        let basePath = eventsDirectory.path.hasSuffix("/") ? eventsDirectory.path : eventsDirectory.path + "/"
+        guard fileURL.path.hasPrefix(basePath) else { return }
+        lock.withLock {
+            try? FileManager.default.removeItem(at: fileURL)
         }
     }
 

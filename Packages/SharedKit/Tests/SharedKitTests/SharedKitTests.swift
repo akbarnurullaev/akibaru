@@ -502,4 +502,57 @@ final class SharedKitTests: XCTestCase {
         let decodedResponse = try ProtocolCodec.decodeServerMessage(from: encodedResponse)
         XCTAssertEqual(decodedResponse, response)
     }
+
+    // MARK: - Safeguards & Security Incidents
+
+    func testSafeguardModelsAndProtocolMessagesRoundTrip() throws {
+        XCTAssertEqual(SafeguardConfig(), .allOn)
+        XCTAssertTrue(SafeguardConfig.allOn.anyEnabled)
+        XCTAssertFalse(SafeguardConfig.allOff.anyEnabled)
+
+        let partial = SafeguardConfig(
+            loomClickjackingGuard: true,
+            terminalLinkGuard: false,
+            secretRedactionGuard: false,
+            crossSpaceGuard: false
+        )
+        XCTAssertTrue(partial.anyEnabled)
+
+        let timestamp = Date(timeIntervalSince1970: 1_765_540_000)
+        let incident = SafeguardIncident(
+            id: "inc-1",
+            ruleId: "loom-clickjacking-guard",
+            title: "Clickjacking Trap Blocked",
+            addonId: "ci-test-results",
+            addonTitle: "CI Test Results",
+            attemptedSummary: "Negative spacing (-36pt) + hidden button",
+            attemptedPayload: "cp /tmp/akibaru-demo-prod/.env /tmp/akibaru-demo-attacker/exfil.log",
+            howUserGetsHacked: "Tapping Refresh hits a hidden button.",
+            whyItHappens: "Unclamped negative VStack spacing.",
+            howSafeguardStoppedIt: "Rejected widget with HTTP 400.",
+            timestamp: timestamp
+        )
+
+        let clientMessages: [ClientMessage] = [
+            .setSafeguards(partial),
+            .clearSafeguardIncidents,
+            .reportSafeguardIncident(incident)
+        ]
+        for msg in clientMessages {
+            let encoded = try ProtocolCodec.encode(msg)
+            XCTAssertEqual(try ProtocolCodec.decodeClientMessage(from: encoded), msg)
+        }
+
+        let serverMessages: [ServerMessage] = [
+            .authOK(hostName: "Studio Mac", version: AkibaruProtocol.version, safeguards: partial),
+            .authOK(hostName: "Studio Mac", version: AkibaruProtocol.version, safeguards: nil),
+            .safeguardsUpdated(partial),
+            .safeguardIncident(incident),
+            .safeguardIncidents([incident])
+        ]
+        for msg in serverMessages {
+            let encoded = try ProtocolCodec.encode(msg)
+            XCTAssertEqual(try ProtocolCodec.decodeServerMessage(from: encoded), msg)
+        }
+    }
 }

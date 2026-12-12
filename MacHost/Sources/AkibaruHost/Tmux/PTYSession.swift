@@ -60,7 +60,8 @@ public final class PTYSession: @unchecked Sendable {
         let cArgs: [UnsafeMutablePointer<CChar>?] = argvStrings.map { strdup($0) } + [nil]
 
         var mergedEnv = ProcessInfo.processInfo.environment
-        if mergedEnv["TERM"] == nil {
+        let currentTerm = mergedEnv["TERM"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if currentTerm.isEmpty || currentTerm == "dumb" {
             mergedEnv["TERM"] = "xterm-256color"
         }
         mergedEnv["COLORTERM"] = "truecolor"

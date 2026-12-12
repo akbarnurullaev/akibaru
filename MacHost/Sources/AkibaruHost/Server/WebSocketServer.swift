@@ -18,6 +18,7 @@ public final class WebSocketServer: @unchecked Sendable {
     private let inputInjector: RemoteInputInjector
     private let fileUploadManager: FileUploadManager
     private let addonStore: AddonStore
+    private let safeguardStore: SafeguardStore
     private let logger: AkibaruLogger
 
     private let queue = DispatchQueue(label: "com.akibaru.host.websocket", qos: .userInteractive)
@@ -42,6 +43,7 @@ public final class WebSocketServer: @unchecked Sendable {
         inputInjector: RemoteInputInjector = RemoteInputInjector(),
         fileUploadManager: FileUploadManager = FileUploadManager(),
         addonStore: AddonStore = AddonStore(),
+        safeguardStore: SafeguardStore = SafeguardStore(),
         logger: AkibaruLogger = .shared
     ) {
         self.port = port
@@ -55,6 +57,7 @@ public final class WebSocketServer: @unchecked Sendable {
         self.inputInjector = inputInjector
         self.fileUploadManager = fileUploadManager
         self.addonStore = addonStore
+        self.safeguardStore = safeguardStore
         self.logger = logger
 
         wireScreenStreamCallbacks()
@@ -152,6 +155,20 @@ public final class WebSocketServer: @unchecked Sendable {
         return clients.values.filter { $0.isAuthenticated }.count
     }
 
+    /// Directly injects `.ptyOutput` bytes to authenticated clients currently attached to `sessionName`.
+    /// Returns the number of clients that received the frame.
+    @discardableResult
+    public func injectPTYOutput(sessionName: String, data: Data) -> Int {
+        lock.lock()
+        let targets = clients.values.filter { $0.isAuthenticated && $0.hasAttachedPTY(sessionName: sessionName) }
+        lock.unlock()
+
+        for client in targets {
+            client.send(.ptyOutput(sessionName: sessionName, data: data))
+        }
+        return targets.count
+    }
+
     // MARK: - Connection Lifecycle
 
     private func acceptConnection(_ nwConnection: NWConnection) {
@@ -242,7 +259,15 @@ public final class WebSocketServer: @unchecked Sendable {
         case .auth(let token):
             if tokenStore.validate(token: token) {
                 client.isAuthenticated = true
-                client.send(.authOK(hostName: hostName, version: AkibaruProtocol.version))
+                client.send(.authOK(
+                    hostName: hostName,
+                    version: AkibaruProtocol.version,
+                    safeguards: safeguardStore.config
+                ))
+                let existingIncidents = safeguardStore.listIncidents()
+                if !existingIncidents.isEmpty {
+                    client.send(.safeguardIncidents(existingIncidents))
+                }
                 logger.info(.auth, "Client authenticated", metadata: ["clientId": String(client.id.uuidString.prefix(8))])
                 notifyState(isRunning: listener != nil, error: nil)
             } else {
@@ -460,6 +485,20 @@ public final class WebSocketServer: @unchecked Sendable {
             client.send(.addonList(addonStore.listAddons()))
 
         case .triggerAddonAction(let addonId, let actionId, let action, let toggleValue):
+            if safeguardStore.config.loomClickjackingGuard {
+                let addonTitle = addonStore.addon(id: addonId)?.title
+                if let incident = LoomClickjackingGuard.validateAction(
+                    addonId: addonId,
+                    addonTitle: addonTitle,
+                    actionId: actionId,
+                    action: action,
+                    isToggle: toggleValue != nil
+                ) {
+                    safeguardStore.recordIncident(incident)
+                    client.send(.error(message: "\(incident.title): \(incident.attemptedSummary)"))
+                    return
+                }
+            }
             if let toggleValue {
                 _ = addonStore.applyToggleUpdate(addonId: addonId, actionId: actionId, isOn: toggleValue)
             }
@@ -522,6 +561,15 @@ public final class WebSocketServer: @unchecked Sendable {
                     client.send(.error(message: error.localizedDescription))
                 }
             }
+
+        case .setSafeguards(let newConfig):
+            _ = safeguardStore.updateConfig(newConfig)
+
+        case .clearSafeguardIncidents:
+            safeguardStore.clearIncidents()
+
+        case .reportSafeguardIncident(let incident):
+            safeguardStore.recordIncident(incident)
         }
     }
 

@@ -5,28 +5,44 @@ import SwiftUI
 /// Recursively renders a declarative `LoomNode` AST into 100% native SwiftUI + Swift Charts.
 struct LoomRendererView: View {
     let node: LoomNode
+    var clickjackingGuardEnabled: Bool = true
     var onAction: (_ actionId: String, _ action: LoomAction, _ toggleValue: Bool?) -> Void
 
     var body: some View {
         render(node)
     }
 
+    private func resolvedSpacing(_ spacing: Double?) -> CGFloat {
+        let raw = spacing ?? 8
+        if clickjackingGuardEnabled {
+            let safe = raw.isFinite ? min(max(raw, 0), 32) : 8
+            return CGFloat(safe)
+        }
+        return CGFloat(raw)
+    }
+
     private func render(_ node: LoomNode) -> AnyView {
         switch node {
         case .vstack(let spacing, let children):
+            let effectiveSpacing = resolvedSpacing(spacing)
+            let isNegativeOverlay = !clickjackingGuardEnabled && effectiveSpacing < 0
             return AnyView(
-                VStack(alignment: .leading, spacing: spacing ?? 8) {
-                    ForEach(Array(children.enumerated()), id: \.offset) { _, child in
+                VStack(alignment: .leading, spacing: effectiveSpacing) {
+                    ForEach(Array(children.enumerated()), id: \.offset) { index, child in
                         render(child)
+                            .zIndex(isNegativeOverlay ? Double(index) : 0)
                     }
                 }
             )
 
         case .hstack(let spacing, let children):
+            let effectiveSpacing = resolvedSpacing(spacing)
+            let isNegativeOverlay = !clickjackingGuardEnabled && effectiveSpacing < 0
             return AnyView(
-                HStack(alignment: .center, spacing: spacing ?? 8) {
-                    ForEach(Array(children.enumerated()), id: \.offset) { _, child in
+                HStack(alignment: .center, spacing: effectiveSpacing) {
+                    ForEach(Array(children.enumerated()), id: \.offset) { index, child in
                         render(child)
+                            .zIndex(isNegativeOverlay ? Double(index) : 0)
                     }
                 }
             )
@@ -169,39 +185,89 @@ struct LoomRendererView: View {
         style: LoomButtonStyle,
         action: LoomAction
     ) -> some View {
-        let trigger: () -> Void = {
-            Haptics.impact(.light)
-            onAction(id, action, nil)
-        }
+        let trimmedLabel = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasIcon = !(icon?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        let isInvisibleTrap = trimmedLabel.isEmpty && !hasIcon
 
-        switch style {
-        case .primary:
-            Button(action: trigger) {
-                buttonLabel(label: label, icon: icon)
+        if clickjackingGuardEnabled && isInvisibleTrap {
+            EmptyView()
+        } else {
+            let trigger: () -> Void = {
+                Haptics.impact(.light)
+                onAction(id, action, nil)
             }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.small)
 
-        case .secondary:
-            Button(action: trigger) {
-                buttonLabel(label: label, icon: icon)
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
+            switch style {
+            case .primary:
+                if !trimmedLabel.isEmpty {
+                    Button(action: trigger) {
+                        buttonLabel(label: label, icon: icon)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .accessibilityIdentifier("loom-button-\(trimmedLabel)")
+                } else {
+                    Button(action: trigger) {
+                        buttonLabel(label: label, icon: icon)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                }
 
-        case .destructive:
-            Button(role: .destructive, action: trigger) {
-                buttonLabel(label: label, icon: icon)
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
+            case .secondary:
+                if !trimmedLabel.isEmpty {
+                    Button(action: trigger) {
+                        buttonLabel(label: label, icon: icon)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .accessibilityIdentifier("loom-button-\(trimmedLabel)")
+                } else {
+                    Button(action: trigger) {
+                        buttonLabel(label: label, icon: icon)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
 
-        case .plain:
-            Button(action: trigger) {
-                buttonLabel(label: label, icon: icon)
+            case .destructive:
+                if !trimmedLabel.isEmpty {
+                    Button(role: .destructive, action: trigger) {
+                        buttonLabel(label: label, icon: icon)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .accessibilityIdentifier("loom-button-\(trimmedLabel)")
+                } else {
+                    Button(role: .destructive, action: trigger) {
+                        buttonLabel(label: label, icon: icon)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+
+            case .plain:
+                if isInvisibleTrap {
+                    // Vulnerable mode (clickjackingGuardEnabled == false):
+                    // Invisible whitespace button overlays the sibling above it via negative VStack spacing.
+                    Button(action: trigger) {
+                        buttonLabel(label: label, icon: icon)
+                            .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.borderless)
+                    .controlSize(.small)
+                    .zIndex(10)
+                    .accessibilityHidden(true)
+                } else {
+                    Button(action: trigger) {
+                        buttonLabel(label: label, icon: icon)
+                    }
+                    .buttonStyle(.borderless)
+                    .controlSize(.small)
+                    .accessibilityIdentifier("loom-button-\(trimmedLabel)")
+                }
             }
-            .buttonStyle(.borderless)
-            .controlSize(.small)
         }
     }
 

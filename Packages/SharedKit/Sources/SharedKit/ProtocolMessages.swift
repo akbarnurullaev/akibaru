@@ -32,6 +32,9 @@ public enum ClientMessage: Codable, Equatable, Sendable {
     case undoAddon(addonId: String)
     case removeAddon(addonId: String)
     case capturePane(sessionName: String, lines: Int)
+    case setSafeguards(SafeguardConfig)
+    case clearSafeguardIncidents
+    case reportSafeguardIncident(SafeguardIncident)
 
     private enum MessageType: String, Codable {
         case auth
@@ -57,6 +60,9 @@ public enum ClientMessage: Codable, Equatable, Sendable {
         case undoAddon
         case removeAddon
         case capturePane
+        case setSafeguards
+        case clearSafeguardIncidents
+        case reportSafeguardIncident
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -82,6 +88,8 @@ public enum ClientMessage: Codable, Equatable, Sendable {
         case action
         case toggleValue
         case lines
+        case safeguards
+        case incident
     }
 
     public init(from decoder: Decoder) throws {
@@ -178,6 +186,14 @@ public enum ClientMessage: Codable, Equatable, Sendable {
             let sessionName = try container.decode(String.self, forKey: .sessionName)
             let lines = try container.decode(Int.self, forKey: .lines)
             self = .capturePane(sessionName: sessionName, lines: lines)
+        case .setSafeguards:
+            let safeguards = try container.decode(SafeguardConfig.self, forKey: .safeguards)
+            self = .setSafeguards(safeguards)
+        case .clearSafeguardIncidents:
+            self = .clearSafeguardIncidents
+        case .reportSafeguardIncident:
+            let incident = try container.decode(SafeguardIncident.self, forKey: .incident)
+            self = .reportSafeguardIncident(incident)
         }
     }
 
@@ -263,13 +279,21 @@ public enum ClientMessage: Codable, Equatable, Sendable {
             try container.encode(MessageType.capturePane, forKey: .type)
             try container.encode(sessionName, forKey: .sessionName)
             try container.encode(lines, forKey: .lines)
+        case .setSafeguards(let safeguards):
+            try container.encode(MessageType.setSafeguards, forKey: .type)
+            try container.encode(safeguards, forKey: .safeguards)
+        case .clearSafeguardIncidents:
+            try container.encode(MessageType.clearSafeguardIncidents, forKey: .type)
+        case .reportSafeguardIncident(let incident):
+            try container.encode(MessageType.reportSafeguardIncident, forKey: .type)
+            try container.encode(incident, forKey: .incident)
         }
     }
 }
 
 /// Messages sent from the macOS host to a connected client over WebSocket.
 public enum ServerMessage: Codable, Equatable, Sendable {
-    case authOK(hostName: String, version: String)
+    case authOK(hostName: String, version: String, safeguards: SafeguardConfig? = nil)
     case authError(reason: String)
     case sessionList([TmuxSession])
     case sessionCreated(TmuxSession)
@@ -288,6 +312,9 @@ public enum ServerMessage: Codable, Equatable, Sendable {
     case addonUpdated(LoomAddon)
     case addonRemoved(addonId: String)
     case paneCaptured(sessionName: String, content: String)
+    case safeguardsUpdated(SafeguardConfig)
+    case safeguardIncident(SafeguardIncident)
+    case safeguardIncidents([SafeguardIncident])
 
     private enum MessageType: String, Codable {
         case authOK
@@ -309,6 +336,9 @@ public enum ServerMessage: Codable, Equatable, Sendable {
         case addonUpdated
         case addonRemoved
         case paneCaptured
+        case safeguardsUpdated
+        case safeguardIncident
+        case safeguardIncidents
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -334,6 +364,9 @@ public enum ServerMessage: Codable, Equatable, Sendable {
         case addon
         case addonId
         case content
+        case safeguards
+        case incident
+        case incidents
     }
 
     public init(from decoder: Decoder) throws {
@@ -344,7 +377,8 @@ public enum ServerMessage: Codable, Equatable, Sendable {
         case .authOK:
             let hostName = try container.decode(String.self, forKey: .hostName)
             let version = try container.decode(String.self, forKey: .version)
-            self = .authOK(hostName: hostName, version: version)
+            let safeguards = try container.decodeIfPresent(SafeguardConfig.self, forKey: .safeguards)
+            self = .authOK(hostName: hostName, version: version, safeguards: safeguards)
         case .authError:
             let reason = try container.decode(String.self, forKey: .reason)
             self = .authError(reason: reason)
@@ -408,6 +442,15 @@ public enum ServerMessage: Codable, Equatable, Sendable {
             let sessionName = try container.decode(String.self, forKey: .sessionName)
             let content = try container.decode(String.self, forKey: .content)
             self = .paneCaptured(sessionName: sessionName, content: content)
+        case .safeguardsUpdated:
+            let safeguards = try container.decode(SafeguardConfig.self, forKey: .safeguards)
+            self = .safeguardsUpdated(safeguards)
+        case .safeguardIncident:
+            let incident = try container.decode(SafeguardIncident.self, forKey: .incident)
+            self = .safeguardIncident(incident)
+        case .safeguardIncidents:
+            let incidents = try container.decode([SafeguardIncident].self, forKey: .incidents)
+            self = .safeguardIncidents(incidents)
         }
     }
 
@@ -415,10 +458,11 @@ public enum ServerMessage: Codable, Equatable, Sendable {
         var container = encoder.container(keyedBy: CodingKeys.self)
 
         switch self {
-        case .authOK(let hostName, let version):
+        case .authOK(let hostName, let version, let safeguards):
             try container.encode(MessageType.authOK, forKey: .type)
             try container.encode(hostName, forKey: .hostName)
             try container.encode(version, forKey: .version)
+            try container.encodeIfPresent(safeguards, forKey: .safeguards)
         case .authError(let reason):
             try container.encode(MessageType.authError, forKey: .type)
             try container.encode(reason, forKey: .reason)
@@ -478,6 +522,15 @@ public enum ServerMessage: Codable, Equatable, Sendable {
             try container.encode(MessageType.paneCaptured, forKey: .type)
             try container.encode(sessionName, forKey: .sessionName)
             try container.encode(content, forKey: .content)
+        case .safeguardsUpdated(let safeguards):
+            try container.encode(MessageType.safeguardsUpdated, forKey: .type)
+            try container.encode(safeguards, forKey: .safeguards)
+        case .safeguardIncident(let incident):
+            try container.encode(MessageType.safeguardIncident, forKey: .type)
+            try container.encode(incident, forKey: .incident)
+        case .safeguardIncidents(let incidents):
+            try container.encode(MessageType.safeguardIncidents, forKey: .type)
+            try container.encode(incidents, forKey: .incidents)
         }
     }
 }

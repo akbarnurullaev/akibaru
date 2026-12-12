@@ -380,8 +380,25 @@ struct TerminalViewWrapper: UIViewRepresentable {
         }
 
         nonisolated func clipboardCopy(source: TerminalView, content: Data) {
-            if let str = String(data: content, encoding: .utf8) {
-                Task { @MainActor in
+            guard let str = String(data: content, encoding: .utf8), !str.isEmpty else { return }
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if self.connection.safeguards.clipboardGuard {
+                    let incident = SafeguardIncident(
+                        id: UUID().uuidString,
+                        ruleId: "clipboard_osc52_hijack",
+                        title: "Silent Clipboard Hijack Blocked",
+                        addonId: nil,
+                        addonTitle: "Terminal OSC 52",
+                        attemptedSummary: "Blocked unsolicited OSC 52 terminal escape sequence trying to overwrite iPhone clipboard",
+                        attemptedPayload: str,
+                        howUserGetsHacked: "Merely viewing untrusted build output containing an invisible OSC 52 escape sequence silently overwrites your iPhone clipboard with a phishing URL — zero taps, zero prompt — so your next paste sends you to an attacker site.",
+                        whyItHappens: "SwiftTerm's clipboardCopy delegate unconditionally assigned UIPasteboard.general.string on every OSC 52 sequence from the terminal stream.",
+                        howSafeguardStoppedIt: "ClipboardGuard intercepted the unsolicited OSC 52 write before UIPasteboard was touched, preserving your real clipboard contents and logging a Shield alert.",
+                        timestamp: Date()
+                    )
+                    self.connection.reportSafeguardIncident(incident)
+                } else {
                     UIPasteboard.general.string = str
                 }
             }

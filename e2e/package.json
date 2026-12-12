@@ -1,0 +1,20 @@
+{
+  "name": "akibaru-e2e",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "e2e run",
+    "test:green": "e2e run --repeat-each 5",
+    "test:red": "e2e run tests/must-never-clickjacking.e2e.ts --video on",
+    "test:video": "e2e run --video on",
+    "report": "node scripts/generate-report.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@e2e-dev/mobile": "latest",
+    "@types/node": "^22.0.0",
+    "e2e": "latest",
+    "typescript": "^5.7.0"
+  }
+}

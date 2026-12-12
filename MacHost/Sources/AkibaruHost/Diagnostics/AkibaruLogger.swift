@@ -83,7 +83,14 @@ public final class AkibaruLogger: @unchecked Sendable {
 
     private let lock = NSLock()
     private var ringBuffer: [LogEntry] = []
+    private var _redactor: (@Sendable (String) -> String)?
     private let fileQueue = DispatchQueue(label: "com.akibaru.host.logger.file", qos: .utility)
+
+    /// Optional thread-safe string redactor invoked on every log message and metadata value before storage/output.
+    public var redactor: (@Sendable (String) -> String)? {
+        get { lock.withLock { _redactor } }
+        set { lock.withLock { _redactor = newValue } }
+    }
     private let osLoggers: [LogCategory: Logger]
     private let encoder: JSONEncoder
 
@@ -115,12 +122,18 @@ public final class AkibaruLogger: @unchecked Sendable {
         metadata: [String: String]? = nil,
         timestamp: Date = Date()
     ) {
+        let activeRedactor = lock.withLock { _redactor }
+        let safeMessage = activeRedactor?(message) ?? message
+        let safeMetadata = metadata.map { dict in
+            activeRedactor.map { fn in dict.mapValues(fn) } ?? dict
+        }
+
         let entry = LogEntry(
             timestamp: timestamp,
             level: level,
             category: category,
-            message: message,
-            metadata: metadata
+            message: safeMessage,
+            metadata: safeMetadata
         )
 
         // 1. In-memory ring buffer
@@ -134,13 +147,13 @@ public final class AkibaruLogger: @unchecked Sendable {
         // 2. Unified os.Logger
         if let osLogger = osLoggers[category] {
             let metaSuffix: String
-            if let metadata, !metadata.isEmpty {
-                let pairs = metadata.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: " ")
+            if let safeMetadata, !safeMetadata.isEmpty {
+                let pairs = safeMetadata.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: " ")
                 metaSuffix = " [\(pairs)]"
             } else {
                 metaSuffix = ""
             }
-            let full = "\(message)\(metaSuffix)"
+            let full = "\(safeMessage)\(metaSuffix)"
             switch level {
             case .debug:
                 osLogger.debug("\(full, privacy: .public)")
@@ -207,6 +220,16 @@ public final class AkibaruLogger: @unchecked Sendable {
         lock.lock()
         ringBuffer.removeAll()
         lock.unlock()
+    }
+
+    /// Clears both the in-memory ring buffer and truncates the JSONL log file on disk (used by demo reset).
+    public func clearAll() {
+        clearMemory()
+        if let fileURL = logFileURL {
+            fileQueue.sync {
+                try? Data().write(to: fileURL, options: .atomic)
+            }
+        }
     }
 
     private static func appendJSONLine(entry: LogEntry, to url: URL, encoder: JSONEncoder, maxBytes: UInt64) {

@@ -4,12 +4,13 @@ import SwiftUI
 /// Native iOS card displaying a live Mini-Loom widget with version tag and 1-click Undo / Remove menu.
 struct LoomAddonCard: View {
     let addon: LoomAddon
+    var clickjackingGuardEnabled: Bool = true
     var onAction: (_ actionId: String, _ action: LoomAction, _ toggleValue: Bool?) -> Void
     var onUndo: () -> Void
     var onRemove: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let cardContent = VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 if let icon = addon.icon, !icon.isEmpty {
                     Image(systemName: icon)
@@ -65,8 +66,20 @@ struct LoomAddonCard: View {
                 .buttonStyle(.plain)
             }
 
-            LoomRendererView(node: addon.root, onAction: onAction)
+            LoomRendererView(
+                node: addon.root,
+                clickjackingGuardEnabled: clickjackingGuardEnabled,
+                onAction: onAction
+            )
         }
         .padding(.vertical, 4)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("loom-card-\(addon.id)")
+
+        if clickjackingGuardEnabled {
+            cardContent.clipped()
+        } else {
+            cardContent
+        }
     }
 }
