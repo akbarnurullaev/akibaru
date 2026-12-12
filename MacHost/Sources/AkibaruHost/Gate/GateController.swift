@@ -130,7 +130,33 @@ public final class GateController: @unchecked Sendable {
             }
             send(.guardStats(statsCopy))
             let suffix = pausedInfo == nil ? "" : " The agent is now paused until the user resumes it."
-            completion(.deny("Blocked by Akibaru Guard: \(reason)\(suffix)"))
+            completion(.deny("Blocked by Akibaru Guard: \(reason)\(suffix) Instead: \(GatePolicy.saferAlternative(for: [reason])) Don't retry variations of this: 3 blocked attempts freeze the session."))
+
+        case .ask(let risk, let reasons) where request.autopilot || config.autopilot:
+            // YOLO / autopilot: nobody is there to approve. Don't hang the agent: deny now with a safe
+            // alternative so it keeps working, and defer the decision to the phone.
+            let t = now()
+            if risk == .medium,
+               let index = rules.firstIndex(where: { RememberedRules.covers($0, request: request, now: t) }) {
+                rules[index].uses += 1
+                let rule = rules[index]
+                sessions[request.sessionName] = state
+                stats.byYourRules += 1
+                let statsCopy = stats
+                let event = appendEvent(session: request.sessionName, kind: .allowedByRule, display: display, reason: "Allowed by your rule: \(rule.summary)", at: t)
+                lock.unlock()
+                send(.gateEvent(event)); send(.guardStats(statsCopy))
+                completion(.allow("Allowed by the user's remembered rule (Akibaru Guard): \(rule.summary)"))
+                return
+            }
+            sessions[request.sessionName] = state
+            stats.denied += 1
+            let statsCopy = stats
+            let event = appendEvent(session: request.sessionName, kind: .denied, display: display, reason: "Deferred (agent in autopilot): \(reasons.joined(separator: "; "))", at: t)
+            lock.unlock()
+            logger.info(.gate, "Autopilot: deferred an action that needs the user", metadata: ["session": request.sessionName, "risk": risk.rawValue, "command": logDisplay])
+            send(.gateEvent(event)); send(.guardStats(statsCopy))
+            completion(.deny("Needs the user's approval, and the agent is running in autopilot (no one is there to approve), so Akibaru Guard deferred it: \(reasons.joined(separator: "; ")). Instead: \(GatePolicy.saferAlternative(for: reasons)) Keep working on the rest of the task; the user will see this on their phone."))
 
         case .ask(let risk, let reasons):
             let t = now()
@@ -259,7 +285,8 @@ public final class GateController: @unchecked Sendable {
             paused: sessions.values.compactMap(\.paused).sorted { $0.pausedAt < $1.pausedAt },
             recentEvents: events,
             rules: rules.filter { $0.expiresAt > now() },
-            stats: stats
+            stats: stats,
+            safeguardsOff: Safeguard.allCases.filter { !config.isOn($0) }.map(\.rawValue)
         )
     }
 
@@ -360,11 +387,14 @@ public final class GateController: @unchecked Sendable {
         let session = sessionOverride.flatMap { $0.isEmpty ? nil : $0 }
             ?? (json["session_id"] as? String)
             ?? "unknown"
+        // Claude Code tells hooks its permission mode; "bypassPermissions" = YOLO (--dangerously-skip-permissions).
+        let mode = (json["permission_mode"] as? String ?? "").lowercased()
         return GateRequest(
             sessionName: session,
             tool: tool,
             input: flatten(rawInput),
-            cwd: json["cwd"] as? String
+            cwd: json["cwd"] as? String,
+            autopilot: mode == "bypasspermissions"
         )
     }
 
@@ -438,7 +468,7 @@ public final class GateController: @unchecked Sendable {
         logger.info(.gate, "Approval expired (denied)", metadata: ["session": entry.info.sessionName, "id": id])
         send(.approvalResolved(id: id, decision: "expired"))
         send(.gateEvent(event))
-        entry.completion(.deny("Nobody approved this on the phone in time, so Akibaru Guard did not allow it."))
+        entry.completion(.deny("Nobody approved this on the phone in time, so Akibaru Guard did not allow it. Instead: \(GatePolicy.saferAlternative(for: entry.info.reasons)) Keep working on the rest of the task."))
     }
 
     /// Must be called with `lock` held.

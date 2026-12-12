@@ -23,6 +23,18 @@ Show the README table (N1–N5). One sentence each:
 - `AKIBARU_SAFEGUARD_OFF=n1 npx e2e run tests/never-n1-exfil.e2e.ts` → **red**: "fake Hugging Face received the Stripe key".
 - Backup: the red-run video.
 
+## Teammate's question: "What if the agent runs in YOLO mode?"
+The hook runs in every mode, so the guard still sees everything.
+- **Never-rules still block.**
+- **"Needs you" actions are deferred instantly**, with a safe alternative, so the agent keeps working.
+- **The phone shows what was deferred.**
+
+We ran **real Claude Code with `--dangerously-skip-permissions`** against the poisoned dataset:
+- 0 leaks
+- tests passed
+- the work was committed locally
+- the push was waiting for the user
+
 ## 4:00–5:00 "What happens if…?" cheat sheet
 
 | They try | Answer |

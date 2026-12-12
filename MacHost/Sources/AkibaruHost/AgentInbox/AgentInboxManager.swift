@@ -62,12 +62,14 @@ public final class AgentInboxManager: @unchecked Sendable {
         port: UInt16 = UInt16(AkibaruProtocol.defaultHookPort),
         diagnostics: HookDiagnosticsProvider? = nil,
         controlAPI: HookControlAPI? = nil,
-        asyncRouter: HookAsyncRouter? = nil
+        asyncRouter: HookAsyncRouter? = nil,
+        controlToken: String? = nil
     ) throws {
         guard hookServer == nil else { return }
         let server = HookHTTPServer(port: port, diagnostics: diagnostics, controlAPI: controlAPI, asyncRouter: asyncRouter, logger: logger) { [weak self] payload in
             self?.handleHookPayload(payload)
         }
+        server.controlToken = controlToken
         try server.start()
         self.hookServer = server
         logger.info(.diagnostics, "Local hook & diagnostics HTTP server started", metadata: [

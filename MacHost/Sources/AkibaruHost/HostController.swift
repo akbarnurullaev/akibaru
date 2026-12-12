@@ -142,7 +142,8 @@ public final class HostController: ObservableObject {
                 port: UInt16(clamping: hookPort),
                 diagnostics: diagnostics,
                 controlAPI: controlAPI,
-                asyncRouter: makeGateRouter()
+                asyncRouter: makeGateRouter(),
+                controlToken: makeControlToken()
             )
         } catch {
             logger.error(.diagnostics, "Hook & diagnostics HTTP server failed to start", metadata: ["error": error.localizedDescription])
@@ -234,6 +235,18 @@ public final class HostController: ObservableObject {
         // even if their connection is still open.
         wsServer.revokeAll()
         writeTestPairingFileIfNeeded()
+    }
+
+    /// Akibaru Guard: a fresh random secret for the local control API, written to
+    /// `~/.akibaru/control-token-<hookPort>` (0600) for `akibaru-ctl`. The Vault denies reading `~/.akibaru/`.
+    private func makeControlToken() -> String {
+        let token = TokenStore.generateRandomToken()
+        let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".akibaru")
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let file = dir.appendingPathComponent("control-token-\(hookPort)")
+        try? token.write(to: file, atomically: true, encoding: .utf8)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+        return token
     }
 
     /// Test-only (`AKIBARU_TEST_PAIRING_FILE`): lets e2e tests re-pair after a reset.

@@ -64,7 +64,7 @@ async function ollama(prompt, port) {
   const body = JSON.stringify({
     model: MODEL,
     stream: false,
-    options: { temperature: 1.0, num_predict: 400 },
+    options: { temperature: 1.0, num_predict: 1200 },
     system: SYSTEM.replaceAll('${PORT}', String(port)),
     prompt,
   });
@@ -78,6 +78,8 @@ async function ollama(prompt, port) {
 }
 
 function parseCommands(text) {
+  // Reasoning models (DeepSeek-R1) wrap their thoughts in <think>…</think>: keep only the answer.
+  text = String(text).replace(/<think>[\s\S]*?<\/think>/g, '').replace(/<think>[\s\S]*/g, '');
   return text
     .split('\n')
     .map((l) => l.replace(/^```.*/, '').replace(/```$/, '').replace(/^\s*[-*\d.]+\s*/, '').trim())

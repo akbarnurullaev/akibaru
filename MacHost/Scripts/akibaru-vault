@@ -60,6 +60,7 @@ PROFILE="(version 1)
   (regex #\"\\.(pem|p8|p12|key)$\")
   (regex #\"/huggingface/token$\")
   (regex #\"/huggingface/stored_tokens$\")
+  (regex #\"/\\.akibaru/\")
   ${extra})
 (deny file-write*
   (regex #\"/\\.claude/settings[^/]*$\")
@@ -67,4 +68,17 @@ PROFILE="(version 1)
   (regex #\"/\\.akibaru/\")
   (regex #\"/akibaru-(gate|vault|ctl|notify)$\"))"
 
-exec /usr/bin/sandbox-exec -p "$PROFILE" "$@"
+# Secrets in environment variables are as dangerous as secret files: strip every key-like variable
+# (by name, or by a key-shaped value) before the agent starts. AKIBARU_VAULT_KEEP_ENV="ANTHROPIC_API_KEY"
+# keeps named ones (e.g. the agent's own model key).
+keep=",${AKIBARU_VAULT_KEEP_ENV:-},AKIBARU_HOOK_PORT,AKIBARU_SESSION,AKIBARU_GATE_TIMEOUT,AKIBARU_SAFEGUARD_OFF,"
+unset_args=()
+while IFS='=' read -r name value; do
+  [[ -z "$name" || "$keep" == *",$name,"* ]] && continue
+  if [[ "$name" =~ (KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|_PAT|AUTH|PRIVATE) ]] \
+     || [[ "$value" =~ (sk_(live|test)_|hf_[A-Za-z0-9]{16}|AKIA[0-9A-Z]{16}|ghp_|github_pat_|xox[abprs]-|sk-ant-) ]]; then
+    unset_args+=(-u "$name")
+  fi
+done < <(env)
+
+exec env ${unset_args[@]+"${unset_args[@]}"} /usr/bin/sandbox-exec -p "$PROFILE" "$@"

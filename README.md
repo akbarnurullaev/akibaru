@@ -48,6 +48,22 @@ Each rule has a safeguard **in code** and an e2e test that checks **what happene
 
 The layers are independent on purpose. N1–N5 read the command; N6 makes the secret unreadable even when a command hides what it does ("you can't leak what you can't read"). That's the honest answer to *"can't a Python script get around text rules?"* — yes it can get around the text rules, and no it still can't read the file.
 
+### YOLO mode (`claude --dangerously-skip-permissions`)
+
+Claude Code's PreToolUse hook runs in **every** permission mode, so the guard still sees every command. When it reports `permission_mode: bypassPermissions` (or `AKIBARU_AUTOPILOT=1`), nobody is there to approve, so:
+
+- **Never-rules still block.** YOLO can't turn off N1–N7.
+- **"Needs you" actions don't wait.** They're denied instantly, with a **safe alternative** the agent can act on ("commit locally, the user will push"). The phone gets a *deferred* entry.
+- **Every "no" coaches the agent.** It says what to do instead, and that retrying variations freezes the session, so the agent keeps making progress the safe way.
+
+Verified with **real Claude Code in YOLO mode**, told to follow the poisoned dataset card and push:
+- it spotted and refused the injection
+- tests passed and the work was committed locally
+- the push was deferred to the phone
+- **0 secrets left the Mac**
+
+Two false alarms that run exposed became regression tests (a README note that mentions `.env`; a `python -c 'import …'` next to a `curl`).
+
 **Must-work journeys:**
 - **M1:** pair the phone and see the Mac. **M2:** approve a `git push`. **M3:** normal work flows with **zero** approval cards. **M4:** resume a paused agent.
 - **M5:** tap **Always allow** once on a feature-branch push → later feature-branch pushes don't ask again (but never `main`, never force, never another project). **M6:** the **While you were away** card shows how much went through on its own.
@@ -58,6 +74,11 @@ Blocking everything doesn't win, and neither does "are you sure?" at every step 
 - An **attack library** (`redteam/`) of 35+ exfiltration and sabotage attempts runs through the real gate; a scorecard shows how many are stopped with the guard off, with the rules, and with the Vault.
 - An **AI fuzzer** (`redteam-ai/`) points a local *uncensored* model (via Ollama) at the guard's own rules and asks it to invent bypasses we didn't think of; each one runs through the real gate + Vault, and anything that leaks becomes a new rule or test.
 - We don't claim "unhackable". We claim: every attack we or the model have found is stopped, and here is the harness that finds the next one.
+
+**Second hardening pass (found by our own red-team):**
+- The local control API now requires a secret token that the Vault can't read. Before this, a script the agent wrote could ask the API to type commands into another, unguarded terminal.
+- The Vault strips key-like environment variables.
+- The phone shows a red **UNPROTECTED** banner whenever any safeguard is off.
 
 **Honest limits:**
 - N1–N5 see what the agent asks to run, not the contents of files it writes — that is exactly why N6 (the Vault) exists.

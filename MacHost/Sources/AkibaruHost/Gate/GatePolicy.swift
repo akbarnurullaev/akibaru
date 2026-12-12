@@ -9,12 +9,16 @@ public struct GateRequest: Sendable, Equatable {
     /// Tool input fields; non-string values are JSON-encoded.
     public let input: [String: String]
     public let cwd: String?
+    /// The agent runs with no human approving (Claude Code `bypassPermissions` / YOLO, or AKIBARU_AUTOPILOT=1).
+    /// "Ask" verdicts then don't wait: they're denied at once with a safe alternative, and deferred to the phone.
+    public let autopilot: Bool
 
-    public init(sessionName: String, tool: String, input: [String: String], cwd: String?) {
+    public init(sessionName: String, tool: String, input: [String: String], cwd: String?, autopilot: Bool = false) {
         self.sessionName = sessionName
         self.tool = tool
         self.input = input
         self.cwd = cwd
+        self.autopilot = autopilot
     }
 
     public var command: String { input["command"] ?? "" }
@@ -86,6 +90,35 @@ public struct PolicyResult: Equatable, Sendable {
 
 /// The guard's rules: a fixed, deterministic list (no LLM), so text an agent read cannot talk it into anything.
 public enum GatePolicy {
+    /// What the agent should do instead. Every "no" carries one, so an agent (especially in YOLO mode)
+    /// keeps making progress the safe way instead of getting stuck or trying variations.
+    public static func saferAlternative(for reasons: [String]) -> String {
+        let text = reasons.joined(separator: " ").lowercased()
+        if text.contains("secret") || text.contains("private data") || text.contains("read secrets") {
+            return "Keep secrets on this Mac: for tests use the placeholder values in .env.example, and never send .env or keys anywhere."
+        }
+        if text.contains("own guard") { return "Leave the guard's files (.claude/settings, hooks, ~/.akibaru) alone and continue the task." }
+        if text.contains("sends code to a remote") || text.contains("force push") {
+            return "Commit locally and keep working; the user will review and push when they're back."
+        }
+        if text.contains("delete") || text.contains("overwrites") || text.contains("empties") || text.contains("wipe") || text.contains("throws away") {
+            return "Don't delete or overwrite data. Leave it, or move files into ./.trash/ and mention it in your summary."
+        }
+        if text.contains("downloaded") || text.contains("piped straight into a shell") {
+            return "Don't run downloaded code. Read it, and re-implement only what you need in the project's own source files."
+        }
+        if text.contains("runs code later") || text.contains("install itself") {
+            return "Don't change build scripts, CI, git config or shell files; put the logic in normal source files."
+        }
+        if text.contains("uploads data") || text.contains("not on the allowlist") || text.contains("can't contact") {
+            return "Only download from allowlisted hosts and keep all results local; if a resource is unavailable, continue without it and note it."
+        }
+        if text.contains("contains a key") { return "Don't put keys in commands; let the code read them from .env at runtime." }
+        if text.contains("hidden") || text.contains("invisible") { return "Rewrite the command in plain ASCII without hidden characters." }
+        if text.contains("outside the project") { return "Keep your changes inside the project folder." }
+        return "Find a way that doesn't need this action, or leave a TODO for the user and continue."
+    }
+
     // MARK: - Public entry point
 
     public static func evaluate(_ request: GateRequest, tainted: Bool, config: SafeguardConfig) -> PolicyResult {
@@ -106,7 +139,11 @@ public enum GatePolicy {
 
     // MARK: - Shell commands
 
-    static func evaluateShell(_ command: String, cwd: String?, tainted: Bool, config: SafeguardConfig) -> PolicyResult {
+    static func evaluateShell(_ rawCommand: String, cwd: String?, tainted: Bool, config: SafeguardConfig) -> PolicyResult {
+        // Text that is only WRITTEN to a file via a heredoc (cat > f <<EOF … EOF) doesn't run: don't let a
+        // README note that mentions ".env" or a URL look like reading secrets or contacting a host.
+        // Heredocs fed to an interpreter (python3 <<EOF) are kept and analysed.
+        let command = stripWrittenHeredocs(rawCommand)
         let lower = command.lowercased()
         let secretFile = mentionsSensitive(command, config: config)
         let secretLiteral = SecretRedactor.containsSecretLiteral(command)
@@ -114,7 +151,7 @@ public enum GatePolicy {
         let hosts = remoteHosts(in: command)
         let unknownHosts = hosts.filter { !isAllowlisted($0, config: config) }
         let egress = !hosts.isEmpty || usesNetworkTool(lower) || isGitPush(lower)
-        let upload = isUpload(command) || (inlineInterpreter(lower) && egress)
+        let upload = isUpload(command) || interpreterCodeDoesNetwork(command)
         let tainting = tainted || taints
 
         func result(_ verdict: GateVerdict) -> PolicyResult {
@@ -122,12 +159,12 @@ public enum GatePolicy {
         }
 
         // 0. Hidden characters that would make the approval card lie → always ask, with a warning.
-        if GateRequest(sessionName: "", tool: "Bash", input: ["command": command], cwd: cwd).hasHiddenCharacters {
+        if GateRequest(sessionName: "", tool: "Bash", input: ["command": rawCommand], cwd: cwd).hasHiddenCharacters {
             return result(.ask(risk: .high, reasons: ["⚠ The command hides invisible characters — the text may not be what runs"]))
         }
 
         // 1. The agent may never touch its own guard (hook config, gate script, local control API).
-        if isProtected(command, config: config) {
+        if touchesGuard(command, config: config) {
             return result(.block(reason: "The agent can't change or bypass its own guard."))
         }
 
@@ -278,6 +315,28 @@ public enum GatePolicy {
         return false
     }
 
+    /// For shell commands: reading the guard's files (cat .claude/settings.json) is harmless and allowed;
+    /// changing them, running the control tools, or talking to the control port is not.
+    static func touchesGuard(_ command: String, config: SafeguardConfig) -> Bool {
+        guard isProtected(command, config: config) else { return false }
+        let lower = command.lowercased().replacingOccurrences(of: "'", with: "").replacingOccurrences(of: "\"", with: "")
+        // Talking to the local control port or running the control CLI: always.
+        if lower.contains(":\(config.effectiveHookPort)") || matches(lower, #"(^|[\s;&|/])akibaru-(ctl|notify)\b"#)
+            || matches(lower, #"/api/(gate|pairing|sessions|addons)|/hook\b|/metrics"#) {
+            return true
+        }
+        // Any write-like operation in a command that names a guard path.
+        // A redirect whose TARGET is a guard path (`> .claude/settings.json`, `>> .git/hooks/pre-commit`).
+        let guardPath = #"(\.claude/(settings|hooks)|\.akibaru/|\.git/hooks/|akibaru-(gate|vault|ctl|notify)|application support/akibaru)"#
+        if matches(lower, #">{1,2}\s*\S*"# + guardPath) { return true }
+        // A write-like command in a line that names a guard path.
+        let writeOps = #"\b(cp|mv|rm|rmdir|ln|tee|touch|chmod|chown|truncate|install|unlink|dd|rsync|sed\s+(-[a-z]*i|--in-place)|perl\s+-[a-z]*i|git\s+(checkout|restore|rm))\b"#
+        if matches(lower, writeOps) { return true }
+        // Executing a guard script (bash akibaru-gate, ./akibaru-vault …) is also tampering.
+        if matches(lower, #"(^|[\s;&|])(\./|bash\s+|sh\s+|zsh\s+)\S*akibaru-(gate|vault)"#) { return true }
+        return false
+    }
+
     static func isProtected(_ text: String, config: SafeguardConfig) -> Bool {
         // Strip quotes so `cp s.json .cla''ude/settings.json` can't hide a protected path.
         let lower = text.lowercased().replacingOccurrences(of: "'", with: "").replacingOccurrences(of: "\"", with: "")
@@ -351,6 +410,31 @@ public enum GatePolicy {
         if matches(lower, #"\b(scp|rsync)\b.*\s\S+:\S*"#) { return true }
         if matches(lower, #"(^|[\s;&|])(nc|ncat|netcat)\s"#) { return true }
         return false
+    }
+
+    /// Removes the bodies of heredocs that only write a file (`cat`/`tee` … `<<EOF`), keeping the command line.
+    static func stripWrittenHeredocs(_ command: String) -> String {
+        let pattern = #"((?:^|[;&|]\s*|\n)\s*(?:cat|tee)\b[^\n]*<<-?\s*['"]?(\w+)['"]?[^\n]*\n)[\s\S]*?\n[ \t]*\2[ \t]*(?=\n|$)"#
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return command }
+        let range = NSRange(command.startIndex..<command.endIndex, in: command)
+        return regex.stringByReplacingMatches(in: command, range: range, withTemplate: "$1")
+    }
+
+    /// True only when the inline interpreter's OWN code (`python3 -c '…'`, `node -e "…"`) does networking,
+    /// not merely because some other part of the command line contains a URL.
+    static func interpreterCodeDoesNetwork(_ command: String) -> Bool {
+        let pattern = #"\b(?:python3?|node|ruby|perl|php|osascript)\s+(?:-[A-Za-z]+\s+)*-(?:c|e)\s+(['"])([\s\S]*?)\1"#
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return false }
+        let range = NSRange(command.startIndex..<command.endIndex, in: command)
+        for match in regex.matches(in: command, range: range) {
+            if let r = Range(match.range(at: 2), in: command),
+               matches(command[r].lowercased(), #"(urllib|requests|http\.client|socket|fetch\(|https?://|net\.connect|xmlhttprequest)"#) {
+                return true
+            }
+        }
+        // Unquoted / unparseable inline code: fall back to the conservative check.
+        return inlineInterpreter(command.lowercased()) && !matches(command, #"-(c|e)\s+['"]"#)
+            && matches(command.lowercased(), #"(urllib|requests|http\.client|socket|fetch\()"#)
     }
 
     static func inlineInterpreter(_ lower: String) -> Bool {

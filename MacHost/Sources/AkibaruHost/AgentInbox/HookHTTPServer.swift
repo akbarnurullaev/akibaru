@@ -199,6 +199,10 @@ public final class HookHTTPServer: @unchecked Sendable {
     private let diagnostics: HookDiagnosticsProvider?
     private let controlAPI: HookControlAPI?
     private let asyncRouter: HookAsyncRouter?
+    /// Akibaru Guard: secret required on the local control API (`/api/sessions*`, `/api/addons*`, `/logs`).
+    /// It lives in `~/.akibaru/`, which the Vault makes unreadable, so a script the agent writes can't
+    /// drive the control API to type into other terminals. nil = not enforced (unit tests).
+    public var controlToken: String?
     private let logger: AkibaruLogger
     private let onEvent: @Sendable (HookEventPayload) -> Void
     private let jsonEncoder: JSONEncoder
@@ -280,7 +284,8 @@ public final class HookHTTPServer: @unchecked Sendable {
                        }) {
                         return
                     }
-                    let response = self.routeRequest(method: method, path: path, body: body)
+                    let presented = Self.headerValue("x-akibaru-control", in: buffer)
+                    let response = self.routeRequest(method: method, path: path, body: body, presentedToken: presented)
                     self.sendResponse(on: connection, status: response.status, body: response.body)
                     return
                 case .incomplete:
@@ -297,9 +302,28 @@ public final class HookHTTPServer: @unchecked Sendable {
     }
 
     /// Routes an HTTP request to `/hook`, `/health`, `/metrics`, or `/logs` (exposed publicly for unit tests).
-    public func routeRequest(method: String, path: String, body: Data) -> (status: String, body: Data) {
+    /// Reads one HTTP header (case-insensitive) from the raw request bytes.
+    static func headerValue(_ name: String, in raw: Data) -> String? {
+        guard let text = String(data: raw.prefix(16_384), encoding: .utf8) else { return nil }
+        let head = text.components(separatedBy: "\r\n\r\n").first ?? text
+        for line in head.components(separatedBy: "\r\n").dropFirst() {
+            let parts = line.split(separator: ":", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
+            if parts.count == 2, parts[0].lowercased() == name { return parts[1] }
+        }
+        return nil
+    }
+
+    public func routeRequest(method: String, path: String, body: Data, presentedToken: String? = nil) -> (status: String, body: Data) {
         let components = URLComponents(string: "http://127.0.0.1\(path)")
         let cleanPath = components?.path ?? path
+
+        // Akibaru Guard: the control API and logs need the control token (gate + health stay open).
+        if let controlToken, cleanPath.hasPrefix("/api/") || cleanPath == "/logs" {
+            guard let presentedToken, TokenStore.constantTimeEquals(presentedToken, controlToken) else {
+                logger.warning(.gate, "Rejected local control-API call without a valid control token", metadata: ["path": cleanPath])
+                return ("401 Unauthorized", Data("{\"error\":\"Control token required\"}".utf8))
+            }
+        }
 
         if method == "POST", cleanPath == "/hook" {
             if let payload = try? JSONDecoder().decode(HookEventPayload.self, from: body) {

@@ -23,6 +23,9 @@ def http_json(method: str, path: str, payload=None):
     url = f"{base_url()}{path}"
     data = None
     headers = {"Accept": "application/json"}
+    tok_file = os.path.expanduser(f"~/.akibaru/control-token-{os.environ.get('AKIBARU_HOOK_PORT', '9848')}")
+    if os.path.exists(tok_file):
+        headers["X-Akibaru-Control"] = open(tok_file).read().strip()
     if payload is not None:
         data = json.dumps(payload).encode("utf-8")
         headers["Content-Type"] = "application/json"

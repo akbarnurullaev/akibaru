@@ -40,6 +40,8 @@ public struct SafeguardConfig: Sendable {
     public var testPairingFile: String?
     /// Where "Always allow" rules are kept (nil = memory only). Lives under ~/.akibaru/, a path the agent can't touch.
     public var rulesFilePath: String?
+    /// Treat every agent as unattended (same as Claude Code YOLO): "ask" verdicts are deferred, not waited on.
+    public var autopilot = false
 
     public static let defaultAllowlist = [
         "github.com",
@@ -148,6 +150,7 @@ public struct SafeguardConfig: Sendable {
         config.hookPort = environment["AKIBARU_HOOK_PORT"].flatMap(Int.init)
         config.testToken = environment["AKIBARU_TEST_TOKEN"].flatMap { $0.isEmpty ? nil : $0 }
         config.testPairingFile = environment["AKIBARU_TEST_PAIRING_FILE"].flatMap { $0.isEmpty ? nil : $0 }
+        config.autopilot = environment["AKIBARU_AUTOPILOT"] == "1"
         if let rulesFile = environment["AKIBARU_RULES_FILE"] {
             config.rulesFilePath = rulesFile.isEmpty ? nil : rulesFile
         } else if config.testToken == nil {

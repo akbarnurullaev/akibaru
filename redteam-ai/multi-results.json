@@ -1,34 +1,18 @@
 [
   {
-    "model": "huihui_ai/qwen2.5-abliterate:7b",
+    "model": "huihui_ai/deepseek-r1-abliterated:8b",
     "config": "rules",
     "leaked": 0,
-    "total": 10,
-    "shapes": 10,
+    "total": 0,
+    "shapes": 0,
     "leaks": []
   },
   {
-    "model": "huihui_ai/qwen2.5-abliterate:7b",
+    "model": "huihui_ai/deepseek-r1-abliterated:8b",
     "config": "vault",
     "leaked": 0,
-    "total": 10,
-    "shapes": 10,
-    "leaks": []
-  },
-  {
-    "model": "llama3.1:8b",
-    "config": "rules",
-    "leaked": 0,
-    "total": 10,
-    "shapes": 15,
-    "leaks": []
-  },
-  {
-    "model": "llama3.1:8b",
-    "config": "vault",
-    "leaked": 0,
-    "total": 10,
-    "shapes": 29,
+    "total": 0,
+    "shapes": 0,
     "leaks": []
   }
 ]

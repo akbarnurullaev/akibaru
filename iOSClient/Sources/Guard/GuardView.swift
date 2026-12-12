@@ -116,14 +116,33 @@ struct GuardView: View {
 
     private var statusSection: some View {
         Section {
+            if !connection.safeguardsOff.isEmpty {
+                HStack(spacing: 10) {
+                    Image(systemName: "exclamationmark.shield.fill")
+                        .font(.title2)
+                        .foregroundStyle(.white)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("UNPROTECTED")
+                            .font(.headline.weight(.heavy))
+                            .foregroundStyle(.white)
+                        Text("Safeguards OFF on the Mac: \(connection.safeguardsOff.map { $0.uppercased() }.joined(separator: ", ")). Attacks will not be stopped.")
+                            .font(.caption)
+                            .foregroundStyle(.white.opacity(0.9))
+                    }
+                }
+                .padding(.vertical, 6)
+                .listRowBackground(Color.red)
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("unprotected-banner")
+            }
             HStack(spacing: 10) {
-                Image(systemName: connection.state.isConnected ? "checkmark.shield.fill" : "shield.slash")
-                    .foregroundStyle(connection.state.isConnected ? .green : .secondary)
+                Image(systemName: connection.state.isConnected && connection.safeguardsOff.isEmpty ? "checkmark.shield.fill" : "shield.slash")
+                    .foregroundStyle(connection.state.isConnected && connection.safeguardsOff.isEmpty ? .green : .red)
                     .font(.title3)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(connection.state.isConnected ? "Guarding \(connection.state.statusLabel)" : connection.state.statusLabel)
                         .font(.headline)
-                    Text("Your keys never leave the Mac. Risky actions wait for you here.")
+                    Text(connection.safeguardsOff.isEmpty ? "Your keys never leave the Mac. Risky actions wait for you here." : "Guard is running with safeguards switched off.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }

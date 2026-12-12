@@ -190,18 +190,22 @@ public struct GuardSnapshot: Codable, Equatable, Sendable {
     public let recentEvents: [GateEventInfo]
     public let rules: [RememberedRule]?
     public let stats: GuardStats?
+    /// Safeguards switched OFF on the Mac (e.g. ["n1","n6"]). Non-empty = the phone shows a red UNPROTECTED banner.
+    public let safeguardsOff: [String]?
 
     public init(
         approvals: [ApprovalRequestInfo],
         paused: [PausedSessionInfo],
         recentEvents: [GateEventInfo],
         rules: [RememberedRule]? = nil,
-        stats: GuardStats? = nil
+        stats: GuardStats? = nil,
+        safeguardsOff: [String]? = nil
     ) {
         self.approvals = approvals
         self.paused = paused
         self.recentEvents = recentEvents
         self.rules = rules
         self.stats = stats
+        self.safeguardsOff = safeguardsOff
     }
 }

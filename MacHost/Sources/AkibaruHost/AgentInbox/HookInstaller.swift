@@ -241,6 +241,8 @@ public final class HookInstaller: @unchecked Sendable {
     def http_json(method, path, payload=None):
         data = json.dumps(payload).encode("utf-8") if payload is not None else None
         headers = {"Accept": "application/json"}
+        _tf = os.path.expanduser(f"~/.akibaru/control-token-{os.environ.get('AKIBARU_HOOK_PORT', '9848')}")
+        if os.path.exists(_tf): headers["X-Akibaru-Control"] = open(_tf).read().strip()
         if data is not None: headers["Content-Type"] = "application/json"
         req = urllib.request.Request(f"{base_url()}{path}", data=data, headers=headers, method=method)
         try:

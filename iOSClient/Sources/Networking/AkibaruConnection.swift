@@ -62,6 +62,8 @@ final class AkibaruConnection: ObservableObject {
     @Published private(set) var pausedSessions: [PausedSessionInfo] = []
     @Published private(set) var rememberedRules: [RememberedRule] = []
     @Published private(set) var awayStats: GuardStats?
+    /// Safeguards switched off on the Mac; non-empty = UNPROTECTED.
+    @Published private(set) var safeguardsOff: [String] = []
 
     // Phase 2: Remote Mac Screen state
     @Published private(set) var screenTargets: [ScreenTarget] = []
@@ -734,6 +736,7 @@ final class AkibaruConnection: ObservableObject {
             gateEvents = snapshot.recentEvents
             rememberedRules = snapshot.rules ?? []
             awayStats = snapshot.stats
+            safeguardsOff = snapshot.safeguardsOff ?? []
 
         case .approvalRequested(let request):
             pendingApprovals.removeAll { $0.id == request.id }
