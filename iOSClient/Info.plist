@@ -42,6 +42,8 @@
 		<key>NSAllowsArbitraryLoads</key>
 		<true/>
 	</dict>
+	<key>NSFaceIDUsageDescription</key>
+	<string>Akibaru asks for Face ID before you approve a high-risk action from your agent.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>Akibaru uses the camera to scan the pairing QR code displayed on your Mac host.</string>
 	<key>NSLocalNetworkUsageDescription</key>

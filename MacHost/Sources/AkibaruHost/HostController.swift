@@ -39,19 +39,32 @@ public final class HostController: ObservableObject {
     private let inputInjector: RemoteInputInjector
     private let wsServer: WebSocketServer
     private var refreshTimer: Timer?
+    /// Akibaru Guard: safeguard switches + policy settings, and the gate that applies them.
+    public let safeguards: SafeguardConfig
+    public let gate: GateController
 
     public init(
         port: Int = AkibaruProtocol.defaultPort,
         hookPort: Int = AkibaruProtocol.defaultHookPort,
         logger: AkibaruLogger = .shared
     ) {
-        self.port = port
-        self.hookPort = hookPort
+        let safeguards = SafeguardConfig.load()
+        self.safeguards = safeguards
+        self.port = safeguards.wsPort ?? port
+        self.hookPort = safeguards.hookPort ?? hookPort
         self.logger = logger
         let name = Host.current().localizedName ?? ProcessInfo.processInfo.hostName
         self.hostName = name
 
-        self.tokenStore = TokenStore()
+        if let testToken = safeguards.testToken {
+            self.tokenStore = TokenStore(backend: .memory, initialToken: testToken)
+        } else {
+            self.tokenStore = TokenStore()
+        }
+        self.gate = GateController(config: safeguards, logger: logger)
+        if let outbox = safeguards.outboxLogPath {
+            OutboxRecorder.shared = OutboxRecorder(path: outbox)
+        }
         self.tmuxManager = TmuxManager()
         self.inboxManager = AgentInboxManager(logger: logger)
         self.apnsClient = APNsClient(logger: logger)
@@ -66,7 +79,7 @@ public final class HostController: ObservableObject {
         let addr = NetworkInterfaceDetector.preferredAddress()
         self.addressInfo = addr
         let token = tokenStore.loadOrCreateToken()
-        let payload = PairingPayload(host: addr.address, port: port, token: token, hostName: name)
+        let payload = PairingPayload(host: addr.address, port: self.port, token: token, hostName: name)
         self.pairingPayload = payload
         self.qrCodeImage = payload.pairingURL.flatMap { QRCodeGenerator.generateNSImage(from: $0.absoluteString) }
         self.tmuxAvailable = tmuxManager.resolveTmuxPath() != nil
@@ -75,7 +88,7 @@ public final class HostController: ObservableObject {
         self.accessibilityGranted = RemoteInputInjector.isAccessibilityGranted()
 
         self.wsServer = WebSocketServer(
-            port: UInt16(clamping: port),
+            port: UInt16(clamping: self.port),
             hostName: name,
             tokenStore: tokenStore,
             tmuxManager: tmuxManager,
@@ -88,7 +101,16 @@ public final class HostController: ObservableObject {
             logger: logger
         )
 
+        inboxManager.redactor = SecretRedactor(enabled: safeguards.isOn(.n3))
+        wsServer.safeguards = safeguards
+        wsServer.gate = gate
+        let ws = wsServer
+        gate.broadcast = { message in
+            ws.broadcast(message)
+        }
+
         wireCallbacks()
+        writeTestPairingFileIfNeeded()
     }
 
     public func startServices() {
@@ -98,6 +120,12 @@ public final class HostController: ObservableObject {
             "hookPort": String(hookPort)
         ])
         apnsClient.logStartupStatus()
+        let off = Safeguard.allCases.filter { !safeguards.isOn($0) }.map(\.rawValue)
+        if off.isEmpty {
+            logger.info(.gate, "Akibaru Guard active: all safeguards ON (n1-n5)")
+        } else {
+            logger.warning(.gate, "Akibaru Guard: safeguards switched OFF for a red run", metadata: ["off": off.joined(separator: ",")])
+        }
 
         do {
             try wsServer.start()
@@ -110,7 +138,12 @@ public final class HostController: ObservableObject {
         let diagnostics = makeDiagnosticsProvider()
         let controlAPI = makeControlAPI()
         do {
-            try inboxManager.startHookServer(port: UInt16(clamping: hookPort), diagnostics: diagnostics, controlAPI: controlAPI)
+            try inboxManager.startHookServer(
+                port: UInt16(clamping: hookPort),
+                diagnostics: diagnostics,
+                controlAPI: controlAPI,
+                asyncRouter: makeGateRouter()
+            )
         } catch {
             logger.error(.diagnostics, "Hook & diagnostics HTTP server failed to start", metadata: ["error": error.localizedDescription])
         }
@@ -197,6 +230,62 @@ public final class HostController: ObservableObject {
         _ = tokenStore.rotateToken()
         rebuildPairingPayload()
         logger.info(.auth, "Pairing token rotated")
+        // Akibaru Guard N4: phones paired with the old token lose access immediately,
+        // even if their connection is still open.
+        wsServer.revokeAll()
+        writeTestPairingFileIfNeeded()
+    }
+
+    /// Test-only (`AKIBARU_TEST_PAIRING_FILE`): lets e2e tests re-pair after a reset.
+    private func writeTestPairingFileIfNeeded() {
+        guard let path = safeguards.testPairingFile,
+              let url = pairingPayload.pairingURL?.absoluteString else { return }
+        try? url.write(toFile: path, atomically: true, encoding: .utf8)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: path)
+    }
+
+    /// Async routes on the local HTTP server: the agent gate (long-poll until the phone decides)
+    /// and the pairing reset. No route here can ever approve anything: decisions only come from the phone.
+    private func makeGateRouter() -> HookAsyncRouter {
+        let gate = self.gate
+        return { [weak self] method, path, body, respond in
+            let components = URLComponents(string: "http://127.0.0.1\(path)")
+            let cleanPath = components?.path ?? path
+            let query = components?.queryItems ?? []
+
+            switch (method, cleanPath) {
+            case ("POST", "/api/gate/claude"):
+                let session = query.first(where: { $0.name == "session" })?.value
+                guard let request = GateController.request(fromClaudeHook: body, sessionOverride: session) else {
+                    respond("400 Bad Request", GateController.claudeHookResponse(.deny("Akibaru Guard could not read this tool call.")))
+                    return true
+                }
+                gate.handle(request) { decision in
+                    respond("200 OK", GateController.claudeHookResponse(decision))
+                }
+                return true
+
+            case ("POST", "/api/gate"):
+                guard let request = GateController.request(fromGeneric: body) else {
+                    respond("400 Bad Request", GateController.genericResponse(.deny("Malformed gate request.")))
+                    return true
+                }
+                gate.handle(request) { decision in
+                    respond("200 OK", GateController.genericResponse(decision))
+                }
+                return true
+
+            case ("POST", "/api/pairing/rotate"):
+                Task { @MainActor in
+                    self?.rotatePairingToken()
+                    respond("200 OK", Data("{\"ok\":true}".utf8))
+                }
+                return true
+
+            default:
+                return false
+            }
+        }
     }
 
     @discardableResult

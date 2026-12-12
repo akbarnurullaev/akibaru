@@ -14,8 +14,15 @@ public final class TokenStore: @unchecked Sendable {
     private let lock = NSLock()
     private var cachedToken: String?
 
-    public init(backend: Backend = .keychain(service: "com.akibaru.host", account: "pairing-token")) {
+    public init(
+        backend: Backend = .keychain(service: "com.akibaru.host", account: "pairing-token"),
+        initialToken: String? = nil
+    ) {
         self.backend = backend
+        // Test support: a fixed in-memory token (never written to the Keychain).
+        if case .memory = backend, let initialToken, !initialToken.isEmpty {
+            self.cachedToken = initialToken
+        }
     }
 
     /// Returns the existing token or generates and persists a new cryptographically random token.

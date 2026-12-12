@@ -426,6 +426,7 @@ private struct SessionListRow: View {
         switch session.preset {
         case .codex: return "sparkles"
         case .antigravity: return "bolt.horizontal"
+        case .claude: return "asterisk"
         case .shell: return "terminal"
         }
     }

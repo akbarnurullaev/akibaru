@@ -38,6 +38,8 @@ public final class AgentInboxManager: @unchecked Sendable {
 
     /// Invoked whenever a new `InboxEvent` is emitted (e.g. to broadcast via WebSocket and trigger APNs).
     public var onInboxEvent: (@Sendable (InboxEvent) -> Void)?
+    /// Akibaru Guard N3: masks keys/passwords in titles and snippets before they go anywhere.
+    public var redactor = SecretRedactor(enabled: true)
 
     public init(
         idleTimeout: TimeInterval = 15.0,
@@ -59,10 +61,11 @@ public final class AgentInboxManager: @unchecked Sendable {
     public func startHookServer(
         port: UInt16 = UInt16(AkibaruProtocol.defaultHookPort),
         diagnostics: HookDiagnosticsProvider? = nil,
-        controlAPI: HookControlAPI? = nil
+        controlAPI: HookControlAPI? = nil,
+        asyncRouter: HookAsyncRouter? = nil
     ) throws {
         guard hookServer == nil else { return }
-        let server = HookHTTPServer(port: port, diagnostics: diagnostics, controlAPI: controlAPI, logger: logger) { [weak self] payload in
+        let server = HookHTTPServer(port: port, diagnostics: diagnostics, controlAPI: controlAPI, asyncRouter: asyncRouter, logger: logger) { [weak self] payload in
             self?.handleHookPayload(payload)
         }
         try server.start()
@@ -222,10 +225,14 @@ public final class AgentInboxManager: @unchecked Sendable {
     private func emitTransition(
         sessionName: String,
         status: AgentStatus,
-        title: String,
-        snippet: String,
+        title rawTitle: String,
+        snippet rawSnippet: String,
         now: Date
     ) -> InboxEvent {
+        // Akibaru Guard N3: one choke point; everything below (WS inboxUpdate, APNs body, sessionList,
+        // /api/sessions, logs) only ever sees the redacted text.
+        let title = redactor.redact(rawTitle)
+        let snippet = redactor.redact(rawSnippet)
         let normalizedSnippet = snippet.isEmpty ? nil : snippet
 
         lock.lock()

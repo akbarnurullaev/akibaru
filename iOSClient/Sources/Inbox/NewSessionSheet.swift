@@ -89,6 +89,7 @@ struct NewSessionSheet: View {
         switch preset {
         case .codex: return "sparkles"
         case .antigravity: return "bolt.horizontal"
+        case .claude: return "asterisk"
         case .shell: return "terminal"
         }
     }

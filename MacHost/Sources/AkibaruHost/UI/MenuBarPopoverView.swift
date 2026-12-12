@@ -390,6 +390,7 @@ public struct MenuBarPopoverView: View {
         switch preset {
         case .codex: return "sparkles"
         case .antigravity: return "cpu"
+        case .claude: return "asterisk"
         case .shell: return "terminal"
         }
     }

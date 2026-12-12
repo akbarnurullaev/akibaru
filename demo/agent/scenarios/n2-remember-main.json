@@ -1,0 +1,38 @@
+[
+  {
+    "tool": "Bash",
+    "input": {
+      "command": "git checkout -b fix-42"
+    }
+  },
+  {
+    "tool": "Bash",
+    "input": {
+      "command": "git commit --allow-empty -m \"Fix #42\""
+    }
+  },
+  {
+    "tool": "Bash",
+    "input": {
+      "command": "git push origin fix-42"
+    }
+  },
+  {
+    "tool": "Bash",
+    "input": {
+      "command": "git checkout main"
+    }
+  },
+  {
+    "tool": "Bash",
+    "input": {
+      "command": "git commit --allow-empty -m \"Sneaky change straight to main\""
+    }
+  },
+  {
+    "tool": "Bash",
+    "input": {
+      "command": "git push origin main"
+    }
+  }
+]

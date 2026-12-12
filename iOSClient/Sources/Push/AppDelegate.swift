@@ -38,7 +38,8 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         let approveAction = UNNotificationAction(
             identifier: APNsActionIdentifier.approve,
             title: "Approve (y)",
-            options: []
+            // Akibaru Guard: approving from the lock screen requires unlocking the phone first.
+            options: [.authenticationRequired]
         )
         let denyAction = UNNotificationAction(
             identifier: APNsActionIdentifier.deny,

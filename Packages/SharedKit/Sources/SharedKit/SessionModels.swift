@@ -39,6 +39,7 @@ public enum AgentStatus: String, Codable, CaseIterable, Equatable, Hashable, Sen
 public enum AgentPreset: String, Codable, CaseIterable, Equatable, Hashable, Sendable, Identifiable {
     case codex
     case antigravity
+    case claude
     case shell
 
     public var id: String { rawValue }
@@ -50,6 +51,8 @@ public enum AgentPreset: String, Codable, CaseIterable, Equatable, Hashable, Sen
             return "codex"
         case .antigravity:
             return "agy"
+        case .claude:
+            return "claude"
         case .shell:
             return "zsh"
         }
@@ -62,6 +65,8 @@ public enum AgentPreset: String, Codable, CaseIterable, Equatable, Hashable, Sen
             return "Codex"
         case .antigravity:
             return "Antigravity (agy)"
+        case .claude:
+            return "Claude Code"
         case .shell:
             return "Shell (zsh)"
         }
