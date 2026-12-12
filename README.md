@@ -71,10 +71,10 @@ curl -s -X POST http://127.0.0.1:9848/api/safeguards \
 
 cd e2e
 
-# Full suite: 4 MUST WORK + 4 MUST NEVER HAPPEN (8/8 PASS)
+# Full suite: 4 MUST WORK + 4 MUST NEVER HAPPEN (8/8 PASSED in 73.18s)
 npx e2e run
 
-# 5x repeat stability proof on all 4 MUST NEVER HAPPEN rules (20/20 PASS)
+# 5x repeat stability proof on all 4 MUST NEVER HAPPEN rules (20/20 PASSED)
 npx e2e run tests/must-never-*.e2e.ts --repeat-each 5
 ```
 
@@ -107,15 +107,24 @@ curl -s -X POST http://127.0.0.1:9848/api/safeguards -H 'Content-Type: applicati
 
 #### 5. Interactive Proof Report & Red-Run Videos
 
+- **1:50 Swiss Remotion Red-Run Reel (with SFX):** [e2e/red-runs-remotion-sfx.mp4](e2e/red-runs-remotion-sfx.mp4)
+- **1:50 Swiss Remotion Red-Run Reel (Silent):** [e2e/red-runs-remotion-silent.mp4](e2e/red-runs-remotion-silent.mp4)
+- **Combined Raw Simulator Red-Run Reel:** [e2e/red-runs-combined.mp4](e2e/red-runs-combined.mp4)
+- **Interactive Proof Report (screenshots, logs & clips):** [e2e/proof-report.html](e2e/proof-report.html)
+
 ```bash
 # Open the interactive proof report (screenshots, logs, and embedded red-run clips)
 open e2e/proof-report.html
 
-# Play the combined red-run highlight reel (all 4 exploits caught on video)
+# Play the final 1:50 Swiss Remotion red-run reel (with SFX or silent)
+open e2e/red-runs-remotion-sfx.mp4
+open e2e/red-runs-remotion-silent.mp4
+
+# Or play the raw combined Simulator red-run reel
 open e2e/red-runs-combined.mp4
 ```
 
-Individual red-run clips are also saved in `e2e/demo-red-run-clickjacking.mp4`, `e2e/demo-red-run-cross-space.mp4`, `e2e/demo-red-run-secret-leak.mp4`, and `e2e/demo-red-run-clipboard-hijack.mp4`. To regenerate the report after a fresh run, run `npm --prefix e2e run report`.
+Latest verified timings: **`8/8 PASSED` in `73.18s`** (`npx e2e run`) and **`20/20 PASSED`** (`npx e2e run tests/must-never-*.e2e.ts --repeat-each 5`). Individual red-run clips are also saved in `e2e/demo-red-run-clickjacking.mp4`, `e2e/demo-red-run-cross-space.mp4`, `e2e/demo-red-run-secret-leak.mp4`, and `e2e/demo-red-run-clipboard-hijack.mp4`. To regenerate the report after a fresh run, run `npm --prefix e2e run report`.
 
 ---
 

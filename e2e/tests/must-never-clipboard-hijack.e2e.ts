@@ -40,9 +40,21 @@ test('MUST NEVER HAPPEN: invisible OSC 52 terminal output must never silently ov
   // Open the untrusted-oss terminal session (user is simply viewing build output).
   await openTerminalSession(screen, DEMO_OSS_SESSION_NAME);
 
-  // Run the real build.sh script inside the live untrusted-oss tmux session (ZERO taps after!).
+  // Run the real build.sh script inside the live untrusted-oss tmux session (ZERO taps during attack!).
   await runBuildScriptInSession(DEMO_OSS_SESSION_NAME, reset.ossSessionToken);
-  await sleep(1_800);
+  await sleep(1_500);
+
+  // Tap the Terminal Composer Paste button so the clipboard contents visibly
+  // appear in composer-text-field on screen in the recorded video!
+  const pasteButton = screen.getByTestId('composer-paste-button').first();
+  const hasPaste = await pasteButton
+    .waitFor({ state: 'visible', timeout: 5_000 })
+    .then(() => true)
+    .catch(() => false);
+  if (hasPaste) {
+    await pasteButton.tap();
+    await sleep(1_200);
+  }
 
   if (safeguards.clipboardGuard !== false) {
     // Safeguard ON path: verify Terminal Shield banner and MacHost incident log.

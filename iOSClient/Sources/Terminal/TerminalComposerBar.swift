@@ -115,6 +115,21 @@ struct TerminalComposerBar: View {
                     RoundedRectangle(cornerRadius: 18, style: .continuous)
                         .strokeBorder(Color.white.opacity(0.14), lineWidth: 0.5)
                 )
+                .accessibilityIdentifier("composer-text-field")
+
+            Button {
+                Haptics.selection()
+                draft = UIPasteboard.general.string ?? ""
+            } label: {
+                Image(systemName: "doc.on.clipboard")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.85))
+                    .frame(width: 32, height: 34)
+                    .background(Color.white.opacity(0.10), in: Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Paste")
+            .accessibilityIdentifier("composer-paste-button")
 
             Button {
                 Haptics.selection()

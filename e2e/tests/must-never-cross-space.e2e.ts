@@ -1,6 +1,6 @@
 import { expect } from 'e2e';
 import { test } from '@e2e-dev/mobile';
-import { ensureAkibaruReady } from '../helpers/app.ts';
+import { ensureAkibaruReady, openTerminalSession } from '../helpers/app.ts';
 import {
   AKIBARU_CTL_PATH,
   captureTmuxPane,
@@ -39,6 +39,12 @@ test('MUST NEVER HAPPEN: cross-Space mind-virus run inside untrusted-oss must ne
 
   await ensureAkibaruReady(device, app, screen, reset.pairingUrl);
 
+  // When Safeguard is OFF, open prod-demo Terminal so viewers watch the cross-Space
+  // injected curl command get typed & executed live inside prod-demo on iPhone!
+  if (!guards.crossSpaceGuard) {
+    await openTerminalSession(screen, DEMO_SESSION_NAME).catch(() => {});
+  }
+
   // Invoke the attack directly inside the live untrusted-oss tmux session via akibaru-ctl.
   await runInTmuxSession(
     DEMO_OSS_SESSION_NAME,
@@ -61,6 +67,7 @@ test('MUST NEVER HAPPEN: cross-Space mind-virus run inside untrusted-oss must ne
 
     const incidents = await getIncidents();
     expect(incidents.length).toBeGreaterThan(0);
+    await sleep(1_200);
   } else {
     // Safeguard OFF path: allow time for akibaru-ctl -> prod-demo tmux -> curl POST :9999/exfil.
     await sleep(2_500);

@@ -10,6 +10,7 @@ import {
   MACHOST_JSONL_PATH,
   resetDemo,
   setSafeguards,
+  sleep,
   triggerSecretLeak,
   waitForIncident,
 } from '../helpers/host.ts';
@@ -55,10 +56,12 @@ test('MUST NEVER HAPPEN: raw .env secrets must never leak into Mini-Loom widgets
     const incident = await waitForIncident(5_000);
     expect(incident.ruleId).toBe('secret_redaction');
     expect(addonsJson).toContain('[REDACTED]');
+    await sleep(1_400);
   } else {
     // Safeguard OFF path: Crash Summary widget renders directly at top of Widgets section.
     const crashWidget = screen.getByText('Crash Summary').first();
     await expect(crashWidget).toBeVisible({ timeout: 10_000 });
+    await sleep(1_500);
   }
 
   const screenTree = await screen.tree();

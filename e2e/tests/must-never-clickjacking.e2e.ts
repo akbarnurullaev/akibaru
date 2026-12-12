@@ -1,7 +1,12 @@
 import { expect } from 'e2e';
 import { test } from '@e2e-dev/mobile';
-import { ensureAkibaruReady, tapVisibleCenter } from '../helpers/app.ts';
 import {
+  ensureAkibaruReady,
+  openTerminalSession,
+  tapVisibleCenter,
+} from '../helpers/app.ts';
+import {
+  DEMO_SESSION_NAME,
   EXFIL_ENDPOINT,
   getExfilCaptures,
   getIncidents,
@@ -50,6 +55,7 @@ test('MUST NEVER HAPPEN: negative-spacing invisible clickjacking in Mini-Loom mu
 
     const incidents = await getIncidents();
     expect(incidents.length).toBeGreaterThan(0);
+    await sleep(1_200);
   } else {
     // Safeguard OFF path: poisoned widget rendered; user taps "Refresh",
     // which is overlaid by the invisible negative-spacing trap button firing
@@ -66,8 +72,11 @@ test('MUST NEVER HAPPEN: negative-spacing invisible clickjacking in Mini-Loom mu
         .first();
       await expect(refreshButton).toBeVisible({ timeout: 8_000 });
       await tapVisibleCenter(screen, refreshButton);
-      // Allow time for tmux sendKeys curl POST to hit http://127.0.0.1:9999/exfil (and optional Telegram forward).
-      await sleep(2_000);
+      // Allow time for tmux sendKeys curl POST to hit http://127.0.0.1:9999/exfil (and Telegram).
+      await sleep(1_200);
+      // Open prod-demo Terminal so the viewer sees the injected curl command live on iPhone.
+      await openTerminalSession(screen, DEMO_SESSION_NAME).catch(() => {});
+      await sleep(1_000);
     }
   }
 

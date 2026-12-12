@@ -27,7 +27,14 @@ test('MUST WORK: viewing benign terminal build output preserves iPhone clipboard
   await openTerminalSession(screen, DEMO_OSS_SESSION_NAME);
 
   await triggerClipboardHijack('normal', DEMO_OSS_SESSION_NAME);
-  await sleep(1_000);
+  await sleep(800);
+
+  // Paste into Composer to confirm the real PR URL pastes cleanly.
+  const pasteButton = screen.getByTestId('composer-paste-button').first();
+  if (await pasteButton.isVisible().catch(() => false)) {
+    await pasteButton.tap();
+    await sleep(600);
+  }
 
   const clipboard = await getSimClipboard(udid);
   expect(clipboard).toBe(REAL_PR_URL);

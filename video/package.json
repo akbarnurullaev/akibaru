@@ -1,0 +1,24 @@
+{
+  "name": "akibaru-red-runs-video",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Apple-Keynote-style Remotion hand-in reel for Akibaru Shield 4x4 e2e red-run proof",
+  "scripts": {
+    "dev": "remotion studio",
+    "sfx": "node scripts/generate-sfx.mjs",
+    "render:silent": "remotion render AkibaruReelSilent ../e2e/red-runs-remotion-silent.mp4 --codec=h264",
+    "render:sfx": "remotion render AkibaruReelSFX ../e2e/red-runs-remotion-sfx.mp4 --codec=h264"
+  },
+  "dependencies": {
+    "@remotion/bundler": "^4.0.242",
+    "@remotion/cli": "^4.0.242",
+    "@remotion/renderer": "^4.0.242",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "remotion": "^4.0.242"
+  },
+  "devDependencies": {
+    "@types/react": "^19.0.0",
+    "typescript": "^5.7.2"
+  }
+}
